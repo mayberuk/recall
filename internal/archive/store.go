@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -333,7 +334,9 @@ func (f *frames) str() string {
 
 func (f *frames) num() int {
 	n, w := binary.Uvarint(f.b[f.off:])
-	if w <= 0 {
+	// A count past MaxInt converts to a negative int that every later bound
+	// check would pass, and a negative length panics in make.
+	if w <= 0 || n > math.MaxInt {
 		f.bad = true
 		return 0
 	}

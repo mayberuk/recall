@@ -18,14 +18,15 @@ import (
 // can hold its turns. It lives beside the tier file rather than in its header
 // because an older build reads a header it does not know as no archive at all,
 // and would rebuild over it.
-const reposMagic = "recall-repos-1\n"
+const reposMagic = "recall-repos-2\n"
 
 // fileID binds a summary to one base file. Every base file is replaced by
 // rename, so a new file is a new inode; size and mtime guard a filesystem that
-// reuses one.
+// reuses one, and ctime an in-place rewrite that restored the mtime, which no
+// caller can set back.
 type fileID struct {
-	dev, ino    uint64
-	size, mtime int64
+	dev, ino           uint64
+	size, mtime, ctime int64
 }
 
 // summary is a decoded repo summary. head is the SHA-256 of the base file's
@@ -71,7 +72,7 @@ func summaryFresh(path string, data []byte, id fileID) bool {
 		return false
 	}
 	r := summaryReader{b: b, off: len(reposMagic)}
-	got := fileID{dev: r.num(), ino: r.num(), size: int64(r.num()), mtime: int64(r.num())}
+	got := r.id()
 	if r.bad || got != id || len(b)-r.off < sha256.Size {
 		return false
 	}
@@ -153,6 +154,7 @@ func (sm summary) encode() []byte {
 	b = binary.AppendUvarint(b, sm.id.ino)
 	b = binary.AppendUvarint(b, uint64(sm.id.size))
 	b = binary.AppendUvarint(b, uint64(sm.id.mtime))
+	b = binary.AppendUvarint(b, uint64(sm.id.ctime))
 	b = append(b, sm.head[:]...)
 	b = binary.AppendUvarint(b, uint64(len(sm.tiers)))
 	for _, t := range sm.tiers {
@@ -182,7 +184,7 @@ func readSummary(path string) (summary, bool) {
 	}
 	r := summaryReader{b: body, off: len(reposMagic)}
 	var sm summary
-	sm.id = fileID{dev: r.num(), ino: r.num(), size: int64(r.num()), mtime: int64(r.num())}
+	sm.id = r.id()
 	if r.bad || len(body)-r.off < sha256.Size {
 		return summary{}, false
 	}
@@ -214,6 +216,10 @@ type summaryReader struct {
 	b   []byte
 	off int
 	bad bool
+}
+
+func (r *summaryReader) id() fileID {
+	return fileID{dev: r.num(), ino: r.num(), size: int64(r.num()), mtime: int64(r.num()), ctime: int64(r.num())}
 }
 
 func (r *summaryReader) num() uint64 {

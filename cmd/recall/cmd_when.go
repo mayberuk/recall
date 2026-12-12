@@ -51,7 +51,8 @@ func when(args []string, out io.Writer) error {
 		return err
 	}
 
-	c, err := openCorpus(f.NoUpdate, scan.Tiers(f.Results, f.Tools), repoMatcher(scopeOf(f)))
+	sc := scopeOf(f)
+	c, err := openCorpus(f.NoUpdate, scan.Tiers(f.Results, f.Tools), &sc)
 	if err != nil {
 		return err
 	}

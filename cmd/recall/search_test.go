@@ -759,3 +759,28 @@ func TestStatsLineIsLastAboveTheSizeFooterOnEveryVerb(t *testing.T) {
 		})
 	}
 }
+
+// A corpus loaded for one repo searches that repo, whatever the cwd resolves
+// to by the time the search runs: the archive skipped blocks by the scope it
+// was given, so filtering for another repo would drop turns it never read.
+func TestSearchUsesTheScopeTheCorpusWasLoadedFor(t *testing.T) {
+	sc := render.Scope{Repo: "acme/mobile"}
+	c := &corpus{
+		turns: []schema.Turn{
+			{Session: "s1", UUID: "u1", Repo: "acme/mobile", Tier: schema.TierConversation, Text: "agvtool ran here"},
+		},
+		tiers: []schema.Tier{schema.TierConversation},
+		scope: &sc,
+	}
+	f := newSearchFlags()
+	if err := f.check(); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	s := c.search("agvtool", f, rank.Concentration)
+	if s.scope.Repo != sc.Repo {
+		t.Fatalf("searched scope %q, want the loaded scope %q", s.scope.Repo, sc.Repo)
+	}
+	if s.ranked.HitCount != 1 {
+		t.Fatalf("%d hits, want the one turn in the loaded scope", s.ranked.HitCount)
+	}
+}

@@ -33,8 +33,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- **The skipped-turn counts in the coverage footer are exact.** The parallel scan workers
-  incremented them without synchronisation and could lose a count.
+- **The skipped-turn counts in the coverage footer no longer lose increments.** The parallel scan
+  workers incremented them without synchronisation.
 
 ## [1.3.0] - 2026-12-12
 

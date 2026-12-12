@@ -205,6 +205,11 @@ type corpus struct {
 	all     func() ([]schema.Turn, error)
 	loadErr error
 
+	// scope is the repo scope the load was narrowed to. The search reuses it
+	// rather than resolving the cwd again: a remote changed in between would
+	// filter for a repo whose blocks were never read.
+	scope *render.Scope
+
 	tiers     []schema.Tier
 	unknown   []string
 	coverage  archive.Coverage
@@ -281,9 +286,9 @@ type elsewhereHit struct {
 // accumulates what it has decoded across a process, which doctor reports and a
 // search does not.
 //
-// keep, when set, is the repo scope the search will filter to, and lets the
-// group skip archive blocks that hold no turn it accepts.
-func openCorpus(noUpdate bool, tiers []schema.Tier, keep func(repo string) bool) (*corpus, error) {
+// sc, when set, is the scope every search on this corpus uses, and lets the
+// group skip archive blocks that hold no turn in it.
+func openCorpus(noUpdate bool, tiers []schema.Tier, sc *render.Scope) (*corpus, error) {
 	startedAt := time.Now()
 	sel, err := archive.Select()
 	if err != nil {
@@ -296,7 +301,7 @@ func openCorpus(noUpdate bool, tiers []schema.Tier, keep func(repo string) bool)
 	if err != nil {
 		return nil, err
 	}
-	c := &corpus{group: group, tiers: tiers, startedAt: startedAt}
+	c := &corpus{group: group, tiers: tiers, startedAt: startedAt, scope: sc}
 	// The cold build takes a second or two and used to be silent, which reads
 	// as a hang to a caller that has never run the tool before. It is announced
 	// before the work, not after it.
@@ -320,6 +325,10 @@ func openCorpus(noUpdate bool, tiers []schema.Tier, keep func(repo string) bool)
 		c.refreshedAgo = "just now"
 	}
 	var turns []schema.Turn
+	var keep func(string) bool
+	if sc != nil {
+		keep = repoMatcher(*sc)
+	}
 	if keep != nil {
 		turns, c.all, err = group.TurnsWhere(keep, tiers...)
 	} else {
@@ -461,7 +470,7 @@ type searched struct {
 // comes from — skipping it would report an answer the caller's own repo
 // holds as merely "found elsewhere".
 func (c *corpus) search(q string, f *searchFlags, mode rank.Mode) searched {
-	sc := scopeOf(f)
+	sc := c.scopeFor(f)
 	res := scan.Search(inScope(c.turns, sc), scan.Query{
 		Text:       q,
 		Tiers:      c.tiers,
@@ -485,6 +494,15 @@ func (c *corpus) search(q string, f *searchFlags, mode rank.Mode) searched {
 	}
 	out.notes = c.betterElsewhere(q, f, out)
 	return out
+}
+
+// scopeFor is the scope the corpus was loaded for, or f's when it was loaded
+// unscoped.
+func (c *corpus) scopeFor(f *searchFlags) render.Scope {
+	if c.scope != nil {
+		return *c.scope
+	}
+	return scopeOf(f)
 }
 
 // elsewhere probes the whole machine after a repo-scoped miss. Reporting a bare

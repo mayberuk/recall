@@ -72,7 +72,8 @@ func turns(args []string, out io.Writer) error {
 		return err
 	}
 
-	corp, err := openCorpus(f.NoUpdate, scan.Tiers(f.Results, f.Tools), repoMatcher(scopeOf(f)))
+	sc := scopeOf(f)
+	corp, err := openCorpus(f.NoUpdate, scan.Tiers(f.Results, f.Tools), &sc)
 	if err != nil {
 		return err
 	}

@@ -59,7 +59,7 @@ func mapIdentified(path string) ([]byte, fileID, bool) {
 	if err != nil {
 		return nil, fileID{}, false
 	}
-	return b, fileID{dev: uint64(st.Dev), ino: uint64(st.Ino), size: size, mtime: info.ModTime().UnixNano()}, true
+	return b, fileID{dev: uint64(st.Dev), ino: uint64(st.Ino), size: size, mtime: info.ModTime().UnixNano(), ctime: ctimeOf(st)}, true
 }
 
 // unmap releases a mapping nothing decoded from it still points into.

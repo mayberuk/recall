@@ -1,6 +1,7 @@
 package archive
 
 import (
+	"encoding/binary"
 	"os"
 	"slices"
 	"strings"
@@ -46,6 +47,17 @@ func scopes(all []schema.Turn) map[string]func(string) bool {
 	return out
 }
 
+// mapping reports whether this platform maps tier files, which is the only
+// place a summary is written or blocks are skipped. Elsewhere every scoped read
+// is a whole read, and only the equality checks apply.
+func mapping(s *Store) bool {
+	data, _, ok := mapIdentified(s.TierPath(schema.TierConversation))
+	if ok {
+		unmap(data)
+	}
+	return ok
+}
+
 func scopedStore(t *testing.T) (*Store, fixtures.Corpus) {
 	t.Helper()
 	shrinkBlocks(t, 2<<10)
@@ -83,7 +95,7 @@ func checkScoped(t *testing.T, s *Store, what string) bool {
 
 func TestTurnsWhereKeepsEveryTurnInScope(t *testing.T) {
 	s, _ := scopedStore(t)
-	if !checkScoped(t, s, "base only") {
+	if !checkScoped(t, s, "base only") && mapping(s) {
 		t.Fatal("no scope skipped a block, so nothing here tests skipping")
 	}
 }
@@ -100,7 +112,7 @@ func TestTurnsWhereMergesTheTail(t *testing.T) {
 	if len(tailFiles(t, s)) == 0 {
 		t.Fatal("the update wrote no tail")
 	}
-	if !checkScoped(t, s, "base and tail") {
+	if !checkScoped(t, s, "base and tail") && mapping(s) {
 		t.Fatal("no scope skipped a block, so nothing here tests skipping")
 	}
 }
@@ -132,6 +144,20 @@ func TestTurnsWhereReadsWholeOnASummaryItCannotTrust(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"rewritten in place, mtime restored": func(t *testing.T, s *Store) {
+			path := s.TierPath(schema.TierConversation)
+			b := tierFileBytes(t, path)
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(path, time.Now(), info.ModTime()); err != nil {
+				t.Fatal(err)
+			}
+		},
 		"unknown tier": func(t *testing.T, s *Store) {
 			path := s.reposPath(schema.TierConversation)
 			sm, ok := readSummary(path)
@@ -146,6 +172,9 @@ func TestTurnsWhereReadsWholeOnASummaryItCannotTrust(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, _ := scopedStore(t)
+			if !mapping(s) {
+				t.Skip("tier files are not mapped here, so no summary is written")
+			}
 			all, err := s.Turns(schema.TierConversation)
 			if err != nil {
 				t.Fatal(err)
@@ -162,6 +191,29 @@ func TestTurnsWhereReadsWholeOnASummaryItCannotTrust(t *testing.T) {
 			sameTurns(t, name, got, all)
 		})
 	}
+}
+
+// A block count too large for an int converts to a negative one, which every
+// bound check passed and make then panicked on. The update after such damage
+// summarises every tier, so it reached the parser even when nothing changed.
+func TestAnUnrepresentableBlockCountIsDamageNotAPanic(t *testing.T) {
+	s, _ := scopedStore(t)
+	path := s.TierPath(schema.TierResult)
+	b := tierFileBytes(t, path)
+	f := frames{b: b, off: len(tierMagic)}
+	f.num()
+	huge := binary.AppendUvarint(nil, 1<<63)
+	if len(huge) < f.off-len(tierMagic) {
+		t.Fatal("the varint for 2^63 is shorter than the count it replaces; the fixture needs more blocks")
+	}
+	damaged := append(append(append([]byte{}, b[:len(tierMagic)]...), huge...), b[len(tierMagic)+len(huge):]...)
+	if err := os.WriteFile(path, damaged, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := openFrames(damaged); ok {
+		t.Fatal("openFrames accepted a block count of 2^63")
+	}
+	s.summarize()
 }
 
 // all reads the files the scoped read opened, so a fold that lands between the
@@ -215,28 +267,28 @@ func TestTurnsWhereReportsDamageInASkippedBlockWhenAllReadsIt(t *testing.T) {
 	}
 	unmap(data)
 
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
 	f, err := os.OpenFile(path, os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Overwriting a block's first varint with a continuation byte leaves the
-	// block undecodable; the size, inode and restored mtime keep the summary
-	// matching, so only the skipped read misses it.
+	// Overwriting a block's first varint with continuation bytes leaves the
+	// block undecodable. Any write changes the file's ctime, so the summary is
+	// re-stamped with the new identity: this is damage the summary cannot see,
+	// such as a bad sector, not a rewrite it would catch.
 	if _, err := f.WriteAt([]byte{0xff, 0xff, 0xff, 0xff}, int64(marks[victim].off)); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chtimes(path, time.Now(), info.ModTime()); err != nil {
-		t.Fatal(err)
+	data2, id2, _ := mapIdentified(path)
+	unmap(data2)
+	if id2 == id {
+		t.Fatal("an in-place write left the file's identity unchanged")
 	}
-	if _, id2, _ := mapIdentified(path); id2 != id {
-		t.Skip("this filesystem changed the file's identity on an in-place write")
+	sm.id = id2
+	if err := os.WriteFile(s.reposPath(schema.TierConversation), sm.encode(), 0o644); err != nil {
+		t.Fatal(err)
 	}
 
 	if _, _, err := s.TurnsWhere(keep, schema.TierConversation); err != nil {
@@ -256,6 +308,9 @@ func TestUpdateKeepsASummaryBesideEachBase(t *testing.T) {
 	restore := cut(t, c.Path(fixtures.FileNeedle))
 	s := storeWith(t, c.Root, "", tieredStrip)
 	mustUpdate(t, s)
+	if !mapping(s) {
+		t.Skip("tier files are not mapped here, so no summary is written")
+	}
 	described := func(what string) {
 		for _, tier := range tierFiles {
 			data, id, ok := mapIdentified(s.TierPath(tier))
