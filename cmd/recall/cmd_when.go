@@ -117,6 +117,9 @@ func buckets(r rank.Result) []render.Bucket {
 	sessions := map[string]map[string]struct{}{}
 	for _, s := range r.Sessions {
 		for _, h := range s.Hits {
+			if h.TS == "" {
+				continue
+			}
 			t, err := time.Parse(time.RFC3339, h.TS)
 			if err != nil {
 				continue

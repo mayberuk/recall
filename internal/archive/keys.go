@@ -83,6 +83,9 @@ func (k *keyIndex) add(e entry, frame []byte) {
 	} else {
 		k.frames = append(k.frames, digestBytes(frame))
 	}
+	if e.TS == "" {
+		return
+	}
 	if t, err := time.Parse(time.RFC3339, e.TS); err == nil {
 		if k.from.IsZero() || t.Before(k.from) {
 			k.from = t

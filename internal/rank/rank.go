@@ -299,14 +299,16 @@ func totalSignal(matched []Matched) float64 {
 
 func sortHits(hits []schema.Hit) {
 	slices.SortStableFunc(hits, func(a, b schema.Hit) int {
-		at, aok := parseTS(a.TS)
-		bt, bok := parseTS(b.TS)
-		if aok != bok {
-			return boolCompare(bok, aok)
-		}
-		if aok {
-			if d := at.Compare(bt); d != 0 {
-				return d
+		if a.TS != b.TS {
+			at, aok := parseTS(a.TS)
+			bt, bok := parseTS(b.TS)
+			if aok != bok {
+				return boolCompare(bok, aok)
+			}
+			if aok {
+				if d := at.Compare(bt); d != 0 {
+					return d
+				}
 			}
 		}
 		if d := cmp.Compare(a.UUID, b.UUID); d != 0 {
@@ -316,7 +318,12 @@ func sortHits(hits []schema.Hit) {
 	})
 }
 
+// parseTS answers an empty stamp without time.Parse, whose error is an
+// allocation: a broad query sorted millions of hits from undated turns.
 func parseTS(ts string) (time.Time, bool) {
+	if ts == "" {
+		return time.Time{}, false
+	}
 	t, err := time.Parse(time.RFC3339, ts)
 	if err != nil {
 		return time.Time{}, false

@@ -673,6 +673,9 @@ func (s *Store) read(src source, from int64) readResult {
 		for i, t := range turns {
 			t.Origin = s.agent
 			res.entries = append(res.entries, entry{Turn: t, Seq: i})
+			if t.TS == "" {
+				continue
+			}
 			if when, terr := time.Parse(time.RFC3339, t.TS); terr == nil {
 				if n := when.UnixNano(); res.oldest == 0 || n < res.oldest {
 					res.oldest = n
@@ -969,6 +972,9 @@ func sessionCount(k *keyIndex, tails map[schema.Tier][]entry) int {
 
 func widenContent(from, to time.Time, entries []entry) (time.Time, time.Time) {
 	for _, e := range entries {
+		if e.TS == "" {
+			continue
+		}
 		t, err := time.Parse(time.RFC3339, e.TS)
 		if err != nil {
 			continue
