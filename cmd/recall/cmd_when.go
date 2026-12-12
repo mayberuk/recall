@@ -51,12 +51,15 @@ func when(args []string, out io.Writer) error {
 		return err
 	}
 
-	c, err := openCorpus(f.NoUpdate, scan.Tiers(f.Results, f.Tools))
+	c, err := openCorpus(f.NoUpdate, scan.Tiers(f.Results, f.Tools), repoMatcher(scopeOf(f)))
 	if err != nil {
 		return err
 	}
 
 	s := c.search(q, f, rank.Chronological)
+	if c.loadErr != nil {
+		return c.loadErr
+	}
 	sessions, limits := sessionViews(s.ranked.Sessions, f.Limit, f.Hits)
 
 	first, last := span(s.ranked.Sessions)
@@ -72,6 +75,9 @@ func when(args []string, out io.Writer) error {
 	}
 	if len(sessions) == 0 {
 		view.Elsewhere, view.Terms = c.elsewhere(q, f, s.scope)
+		if c.loadErr != nil {
+			return c.loadErr
+		}
 		if len(view.Terms) == 0 && len(view.Elsewhere) == 0 {
 			view.Terms = termViews(s.scan.Terms)
 		}

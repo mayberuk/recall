@@ -72,12 +72,15 @@ func turns(args []string, out io.Writer) error {
 		return err
 	}
 
-	corp, err := openCorpus(f.NoUpdate, scan.Tiers(f.Results, f.Tools))
+	corp, err := openCorpus(f.NoUpdate, scan.Tiers(f.Results, f.Tools), repoMatcher(scopeOf(f)))
 	if err != nil {
 		return err
 	}
 
 	s := corp.search(q, f, rank.Concentration)
+	if corp.loadErr != nil {
+		return corp.loadErr
+	}
 	ranked := bestTurns(s.ranked.Sessions)
 
 	view := render.Turns{
@@ -106,6 +109,9 @@ func turns(args []string, out io.Writer) error {
 		}
 		if len(view.Passages) == 0 {
 			view.Elsewhere, view.Terms = corp.elsewhere(q, f, s.scope)
+			if corp.loadErr != nil {
+				return nil, corp.loadErr
+			}
 			if len(view.Terms) == 0 && len(view.Elsewhere) == 0 {
 				view.Terms = termViews(s.scan.Terms)
 			}

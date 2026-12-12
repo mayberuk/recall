@@ -54,6 +54,9 @@ var blockBytes = 256 << 10
 type block struct {
 	off   int
 	turns int
+
+	// end is where the next block starts, or the file's end; set by openFrames.
+	end int
 }
 
 // tierFiles is the partition, and the order the files are written and read in.
@@ -300,6 +303,12 @@ func openFrames(b []byte) (*frames, []block, bool) {
 	if len(marks) > 0 && marks[0].off != head {
 		return nil, nil, false
 	}
+	for i := range marks {
+		marks[i].end = len(b)
+		if i+1 < len(marks) {
+			marks[i].end = marks[i+1].off
+		}
+	}
 	return f, marks, true
 }
 
@@ -451,35 +460,15 @@ func decodeBlocks(b []byte, marks []block, dst []schema.Turn, seqs []int32) ([]s
 		go func() {
 			defer wg.Done()
 			for i, slot := lo, start; i < hi; i++ {
-				end := len(b)
-				if i+1 < len(marks) {
-					end = marks[i+1].off
+				var at []int32
+				if seqs != nil {
+					at = seqs[slot-base : slot-base+marks[i].turns]
 				}
-				// Bounding the walk at the next block's offset is what stops a
-				// block that under-reads from running on into turns another worker
-				// is already writing.
-				f := frames{b: b[:end], off: marks[i].off}
-				turns := dst[slot : slot+marks[i].turns]
-				slot += marks[i].turns
-				for k := range turns {
-					if f.done() {
-						failed.Store(true)
-						return
-					}
-					f.turn(&turns[k])
-					seq := f.num()
-					if seqs != nil {
-						seqs[slot-marks[i].turns+k-base] = int32(seq)
-					}
-					if f.bad {
-						failed.Store(true)
-						return
-					}
-				}
-				if f.off != end {
+				if !decodeBlock(b, marks[i], dst[slot:slot+marks[i].turns], at) {
 					failed.Store(true)
 					return
 				}
+				slot += marks[i].turns
 			}
 		}()
 	}
@@ -491,6 +480,28 @@ func decodeBlocks(b []byte, marks []block, dst []schema.Turn, seqs []int32) ([]s
 	return dst, true
 }
 
+// decodeBlock decodes exactly the turns m declares into turns, and seqs when
+// non-nil, and reports whether the block ended exactly at m.end. Bounding the
+// walk there is what stops a block that under-reads from running on into turns
+// another worker is already writing.
+func decodeBlock(b []byte, m block, turns []schema.Turn, seqs []int32) bool {
+	f := frames{b: b[:m.end], off: m.off}
+	for k := range turns {
+		if f.done() {
+			return false
+		}
+		f.turn(&turns[k])
+		seq := f.num()
+		if seqs != nil {
+			seqs[k] = int32(seq)
+		}
+		if f.bad {
+			return false
+		}
+	}
+	return f.off == m.end
+}
+
 // readTurns decodes one tier file straight into turns. The update path needs the
 // per-record sequence number and a search does not, so a search never pays for
 // the entry-to-Turn copy that carrying it would cost. withSeqs asks for the
@@ -500,6 +511,11 @@ func (s *Store) readTurns(tier schema.Tier, dst []schema.Turn, withSeqs bool) ([
 	if err != nil {
 		return dst, nil, os.IsNotExist(err)
 	}
+	return s.decodeTier(data, dst, withSeqs)
+}
+
+// decodeTier is readTurns over a tier file already read.
+func (s *Store) decodeTier(data []byte, dst []schema.Turn, withSeqs bool) ([]schema.Turn, []int32, bool) {
 	f, marks, ok := openFrames(data)
 	if !ok {
 		return dst, nil, false
@@ -551,13 +567,7 @@ func (s *Store) readTail(tier schema.Tier) ([]entry, bool, error) {
 // or the old tail with the new base, whose overlap mergeTail drops; never the
 // old base with the tail already gone.
 func (s *Store) tierTurns(tier schema.Tier, dst []schema.Turn) ([]schema.Turn, bool) {
-	var tail []entry
-	tailOK := true
-	if s.tailHint(tier) {
-		var err error
-		tail, tailOK, err = s.readTail(tier)
-		tailOK = tailOK && err == nil
-	}
+	tail, tailOK := s.hintedTail(tier)
 	if len(tail) == 0 {
 		out, _, ok := s.readTurns(tier, dst, false)
 		return out, ok && tailOK
@@ -566,6 +576,29 @@ func (s *Store) tierTurns(tier schema.Tier, dst []schema.Turn) ([]schema.Turn, b
 	out, seqs, ok := s.readTurns(tier, dst, true)
 	merged := mergeTail(out[at:], seqs, tail)
 	return append(out[:at], merged...), ok && tailOK
+}
+
+// hintedTail reads tier's tail when the metadata names one; see tierTurns.
+func (s *Store) hintedTail(tier schema.Tier) ([]entry, bool) {
+	if !s.tailHint(tier) {
+		return nil, true
+	}
+	tail, ok, err := s.readTail(tier)
+	return tail, ok && err == nil
+}
+
+// mergedTier is tierTurns over a base file already read and a tail already
+// read: data nil means the tier has no base file.
+func (s *Store) mergedTier(data []byte, tail []entry, tailOK bool) ([]schema.Turn, bool) {
+	if data == nil {
+		return mergeTail(nil, nil, tail), tailOK
+	}
+	if len(tail) == 0 {
+		out, _, ok := s.decodeTier(data, nil, false)
+		return out, ok && tailOK
+	}
+	out, seqs, ok := s.decodeTier(data, nil, true)
+	return mergeTail(out, seqs, tail), ok && tailOK
 }
 
 func (s *Store) stampOrigin(turns []schema.Turn, from int) []schema.Turn {
@@ -588,6 +621,22 @@ func (s *Store) Turns(want ...schema.Tier) ([]schema.Turn, error) {
 		s.loadMeta()
 	}
 	s.served = true
+	files, total := s.filesFor(want)
+	turns := make([]schema.Turn, 0, total)
+	for _, file := range files {
+		var ok bool
+		turns, ok = s.tierTurns(file, turns)
+		if !ok {
+			return nil, fperr.New(fperr.BadArchive,
+				"archive at %s did not read cleanly; run `recall doctor`", s.TierPath(file))
+		}
+	}
+	return turns, nil
+}
+
+// filesFor is the tier files holding the wanted tiers, in read order, and the
+// turns they are expected to hold.
+func (s *Store) filesFor(want []schema.Tier) ([]schema.Tier, int) {
 	sel := want
 	if len(sel) == 0 {
 		sel = tierFiles
@@ -604,17 +653,7 @@ func (s *Store) Turns(want ...schema.Tier) ([]schema.Turn, error) {
 		files = append(files, file)
 		total += s.turnHint(file)
 	}
-
-	turns := make([]schema.Turn, 0, total)
-	for _, file := range files {
-		var ok bool
-		turns, ok = s.tierTurns(file, turns)
-		if !ok {
-			return nil, fperr.New(fperr.BadArchive,
-				"archive at %s did not read cleanly; run `recall doctor`", s.TierPath(file))
-		}
-	}
-	return turns, nil
+	return files, total
 }
 
 // loadEntries reads every turn the archive holds, base and tail, into memory.

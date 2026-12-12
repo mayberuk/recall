@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mayberuk/recall/internal/fixtures"
@@ -168,6 +169,16 @@ func storeFiles(t *testing.T, s *Store) map[string]string {
 		data, err := os.ReadFile(filepath.Join(s.Dir(), e.Name()))
 		if err != nil {
 			t.Fatalf("read %s: %v", e.Name(), err)
+		}
+		// A repo summary names its base file's inode and mtime, which two equal
+		// builds never share; everything else in it must still match.
+		if strings.HasSuffix(e.Name(), ".repos") {
+			sm, ok := readSummary(filepath.Join(s.Dir(), e.Name()))
+			if !ok {
+				t.Fatalf("%s does not decode", e.Name())
+			}
+			sm.id = fileID{size: sm.id.size}
+			data = sm.encode()
 		}
 		sum := sha256.Sum256(data)
 		out[e.Name()] = hex.EncodeToString(sum[:])

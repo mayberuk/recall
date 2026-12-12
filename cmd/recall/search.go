@@ -197,8 +197,14 @@ func queryOf(words []string, verb string) (string, error) {
 // corpus is the archive as one command sees it: the turns of the tiers it
 // asked for, both coverage boundaries, and whether the refresh from disk ran.
 type corpus struct {
-	group     *archive.Group
-	turns     []schema.Turn
+	group *archive.Group
+
+	// turns is what the search reads. A repo-scoped load holds only the turns
+	// that can be in scope; all decodes the rest, and loadErr keeps its failure.
+	turns   []schema.Turn
+	all     func() ([]schema.Turn, error)
+	loadErr error
+
 	tiers     []schema.Tier
 	unknown   []string
 	coverage  archive.Coverage
@@ -274,7 +280,10 @@ type elsewhereHit struct {
 // freshly built ones, the way `recall doctor` does. A registered provider
 // accumulates what it has decoded across a process, which doctor reports and a
 // search does not.
-func openCorpus(noUpdate bool, tiers []schema.Tier) (*corpus, error) {
+//
+// keep, when set, is the repo scope the search will filter to, and lets the
+// group skip archive blocks that hold no turn it accepts.
+func openCorpus(noUpdate bool, tiers []schema.Tier, keep func(repo string) bool) (*corpus, error) {
 	startedAt := time.Now()
 	sel, err := archive.Select()
 	if err != nil {
@@ -310,13 +319,35 @@ func openCorpus(noUpdate bool, tiers []schema.Tier) (*corpus, error) {
 		c.coverage, c.refreshed = res.Coverage, true
 		c.refreshedAgo = "just now"
 	}
-	turns, err := group.Turns(tiers...)
+	var turns []schema.Turn
+	if keep != nil {
+		turns, c.all, err = group.TurnsWhere(keep, tiers...)
+	} else {
+		turns, err = group.Turns(tiers...)
+	}
 	if err != nil {
 		return nil, err
 	}
 	c.turns = turns
+	// A scoped load reads whole any tier whose summary names a tier this build
+	// does not know, so the turns loaded still show every unknown tier.
 	c.unknown = unknownTiers(turns)
 	return c, nil
+}
+
+// everyTurn is every loaded turn whatever the scope, for the probes that look
+// past it. A failure to decode the rest is kept for the verb to return, and the
+// probe then sees no turns.
+func (c *corpus) everyTurn() []schema.Turn {
+	if c.all == nil {
+		return c.turns
+	}
+	turns, err := c.all()
+	if err != nil {
+		c.loadErr = err
+		return nil
+	}
+	return turns
 }
 
 // unknownTiers names the tiers in the loaded turns that this build does not
@@ -378,17 +409,30 @@ func scopeOf(f *searchFlags) render.Scope {
 // caller can pass `--repo api-server` rather than the whole normalized
 // remote, which is what the identity actually is.
 func inScope(turns []schema.Turn, sc render.Scope) []schema.Turn {
-	if sc.All || sc.Repo == "" {
+	keep := repoMatcher(sc)
+	if keep == nil {
 		return turns
 	}
-	needle := strings.ToLower(sc.Repo)
 	out := make([]schema.Turn, 0, len(turns))
 	for _, t := range turns {
-		if t.Repo == sc.Repo || strings.Contains(strings.ToLower(t.Repo), needle) {
+		if keep(t.Repo) {
 			out = append(out, t)
 		}
 	}
 	return out
+}
+
+// repoMatcher is inScope's test for one turn's repo, or nil for a search with
+// no repo scope. The archive skips blocks by the same test, so the two cannot
+// disagree about which turns are in scope.
+func repoMatcher(sc render.Scope) func(string) bool {
+	if sc.All || sc.Repo == "" {
+		return nil
+	}
+	needle := strings.ToLower(sc.Repo)
+	return func(r string) bool {
+		return r == sc.Repo || strings.Contains(strings.ToLower(r), needle)
+	}
 }
 
 // searched is one query's outcome, plus the raw scan the coverage line needs
@@ -465,7 +509,7 @@ func (c *corpus) elsewhere(q string, f *searchFlags, sc render.Scope) ([]render.
 // the corpus that costs a search this footer has to account for — the caller
 // records it into the corpus's work exactly once, by way of the cache.
 func (c *corpus) elsewhereUncached(q string, f *searchFlags, sc render.Scope) ([]render.Elsewhere, []render.Term) {
-	wide := scan.Search(c.turns, scan.Query{
+	wide := scan.Search(c.everyTurn(), scan.Query{
 		Text:       q,
 		Tiers:      c.tiers,
 		Exact:      f.Exact,
@@ -522,7 +566,7 @@ func (c *corpus) betterElsewhere(q string, f *searchFlags, s searched) []string 
 	if s.scope.All || s.scope.Repo == "" || !s.scan.Match.Relaxed() || len(s.ranked.Sessions) == 0 {
 		return nil
 	}
-	wide := scan.Search(c.turns, scan.Query{
+	wide := scan.Search(c.everyTurn(), scan.Query{
 		Text:       q,
 		Tiers:      c.tiers,
 		Exact:      f.Exact,

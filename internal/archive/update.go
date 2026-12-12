@@ -175,7 +175,14 @@ func (s *Store) Update() (Result, error) {
 		return Result{}, fperr.New(fperr.AtomicWriteFailed, "cannot lock %s: %v", s.dir, err)
 	}
 	defer unlock()
+	res, err := s.update()
+	if err == nil {
+		s.summarize()
+	}
+	return res, err
+}
 
+func (s *Store) update() (Result, error) {
 	var res Result
 
 	prev, metaOK := s.loadMeta()
