@@ -125,7 +125,7 @@ func buckets(r rank.Result) []render.Bucket {
 				continue
 			}
 			key := t.UTC().Format("2006-01")
-			hits[key]++
+			hits[key] += rank.Matches(h)
 			if sessions[key] == nil {
 				sessions[key] = map[string]struct{}{}
 			}

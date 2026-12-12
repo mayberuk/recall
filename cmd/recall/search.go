@@ -426,6 +426,7 @@ func (c *corpus) search(q string, f *searchFlags, mode rank.Mode) searched {
 		Not:        f.Not,
 		Keep:       f.filter.keep(),
 		CountWords: f.Words,
+		PerTurn:    true,
 	})
 	c.record(res)
 	hits := res.Hits
@@ -472,6 +473,7 @@ func (c *corpus) elsewhereUncached(q string, f *searchFlags, sc render.Scope) ([
 		Not:        f.Not,
 		Keep:       f.filter.keep(),
 		CountWords: f.Words,
+		PerTurn:    true,
 	})
 	c.record(wide)
 	hits := wide.Hits
@@ -493,7 +495,7 @@ func (c *corpus) elsewhereUncached(q string, f *searchFlags, sc render.Scope) ([
 			byRepo[h.Repo] = e
 			sessions[h.Repo] = map[string]struct{}{}
 		}
-		e.Hits++
+		e.Hits += rank.Matches(h)
 		sessions[h.Repo][h.Session] = struct{}{}
 	}
 
@@ -529,6 +531,7 @@ func (c *corpus) betterElsewhere(q string, f *searchFlags, s searched) []string 
 		Keep:       f.filter.keep(),
 		NearbyMax:  -1,
 		CountWords: f.Words,
+		PerTurn:    true,
 	})
 	c.record(wide)
 	if wide.Match.Required <= s.scan.Match.Required {

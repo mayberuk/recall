@@ -99,13 +99,14 @@ func Rank(hits []schema.Hit, turns map[string]int, mode Mode) Result {
 			branches[h.Session] = map[string]int{}
 			hitTurns[h.Session] = map[string]struct{}{}
 		}
+		n := Matches(h)
 		s.Hits = append(s.Hits, h)
-		s.HitCount++
+		s.HitCount += n
 		if h.Author == schema.AuthorAgent {
-			s.AgentHits++
+			s.AgentHits += n
 		}
-		repos[h.Session][h.Repo]++
-		branches[h.Session][h.Branch]++
+		repos[h.Session][h.Repo] += n
+		branches[h.Session][h.Branch] += n
 		if h.Tier == schema.TierConversation {
 			hitTurns[h.Session][h.UUID] = struct{}{}
 		}
@@ -121,6 +122,7 @@ func Rank(hits []schema.Hit, turns map[string]int, mode Mode) Result {
 	}
 
 	var unknown []string
+	total := 0
 	sessions := make([]Session, 0, len(order))
 	for _, id := range order {
 		s := groups[id]
@@ -128,7 +130,7 @@ func Rank(hits []schema.Hit, turns map[string]int, mode Mode) Result {
 		s.Branch = dominant(branches[id])
 		s.HitTurns = len(hitTurns[id])
 		s.Turns, s.TurnsKnown = denominator(turns, id, s.HitTurns)
-		sortHits(s.Hits)
+		total += s.HitCount
 		s.Turnwise = collapse(s.Hits)
 		s.Score = Score(totalSignal(s.Turnwise), s.Turns)
 		if !s.TurnsKnown {
@@ -145,7 +147,7 @@ func Rank(hits []schema.Hit, turns map[string]int, mode Mode) Result {
 		Mode:         mode,
 		Sessions:     sessions,
 		Facets:       facetsOf(deduped),
-		HitCount:     len(deduped),
+		HitCount:     total,
 		Redundant:    redundant,
 		UnknownTurns: unknown,
 	}
@@ -213,27 +215,50 @@ func compareDated(a, b Session) int {
 	return boolCompare(b.Dated, a.Dated)
 }
 
-// collapse folds a session's hits down to one entry per matched turn, keeping
-// the best occurrence as the one to print and the count of the rest. Hits
-// arrive time-ordered, so the result is too; the caller reorders by Signal when
-// it has to choose which few to show.
+// collapse folds a session's hits, given in input order, down to one entry per
+// matched turn and sorts the hits time-ordered. An entry prints the best match
+// and counts the rest; it takes the turn its earliest hit in time order came
+// from, and entries follow that order. The caller reorders by Signal when it has
+// to choose which few to show.
+//
+// The best match is chosen before sorting, in input order, because a per-turn
+// hit's best match need not be its earliest: two turns tying on their best
+// match must be settled by where that match sorts, which is by time and then
+// input order, not by where each turn's earliest match sorts.
 func collapse(hits []schema.Hit) []Matched {
-	out := make([]Matched, 0, len(hits))
+	type entry struct {
+		best  schema.Hit
+		count int
+		pos   int
+	}
+	entries := make([]entry, 0, len(hits))
 	at := make(map[[2]string]int, len(hits))
 	for _, h := range hits {
 		key := [2]string{h.UUID, string(h.Tier)}
 		i, seen := at[key]
 		if !seen {
-			at[key] = len(out)
-			out = append(out, Matched{Hit: h, Occurrences: 1, Signal: Signal(h)})
+			at[key] = len(entries)
+			entries = append(entries, entry{best: h, count: Matches(h), pos: -1})
 			continue
 		}
-		out[i].Occurrences++
-		if better(h, out[i].Hit) {
-			offset, length, kind := h.Offset, h.Length, h.Match
-			out[i].Hit.Offset, out[i].Hit.Length, out[i].Hit.Match = offset, length, kind
-			out[i].Signal = Signal(out[i].Hit)
+		entries[i].count += Matches(h)
+		if better(h, entries[i].best) {
+			entries[i].best = h
 		}
+	}
+
+	sortHits(hits)
+	out := make([]Matched, 0, len(entries))
+	for _, h := range hits {
+		e := &entries[at[[2]string{h.UUID, string(h.Tier)}]]
+		if e.pos >= 0 {
+			continue
+		}
+		e.pos = len(out)
+		m := Matched{Hit: h, Occurrences: e.count}
+		m.Hit.Offset, m.Hit.Length, m.Hit.Match = e.best.Offset, e.best.Length, e.best.Match
+		m.Signal = Signal(m.Hit)
+		out = append(out, m)
 	}
 	return out
 }
@@ -270,12 +295,17 @@ func Best(matched []Matched, n int) []Matched {
 }
 
 // better prefers the occurrence a reader can act on: a whole word over a match
-// inside a longer word, and the earliest of equals.
+// inside a longer word, and the earliest of equals. Called in input order, it
+// settles an exact tie the way a walk in time order would: the older turn wins,
+// and between equally old ones the earlier input.
 func better(a, b schema.Hit) bool {
 	if r := kindRank(a.Match) - kindRank(b.Match); r != 0 {
 		return r > 0
 	}
-	return a.Offset < b.Offset
+	if a.Offset != b.Offset {
+		return a.Offset < b.Offset
+	}
+	return compareTS(a.TS, b.TS) < 0
 }
 
 func kindRank(k schema.MatchKind) int {
@@ -299,23 +329,31 @@ func totalSignal(matched []Matched) float64 {
 
 func sortHits(hits []schema.Hit) {
 	slices.SortStableFunc(hits, func(a, b schema.Hit) int {
-		if a.TS != b.TS {
-			at, aok := parseTS(a.TS)
-			bt, bok := parseTS(b.TS)
-			if aok != bok {
-				return boolCompare(bok, aok)
-			}
-			if aok {
-				if d := at.Compare(bt); d != 0 {
-					return d
-				}
-			}
+		if d := compareTS(a.TS, b.TS); d != 0 {
+			return d
 		}
 		if d := cmp.Compare(a.UUID, b.UUID); d != 0 {
 			return d
 		}
-		return cmp.Compare(a.Offset, b.Offset)
+		return cmp.Compare(lead(a), lead(b))
 	})
+}
+
+// compareTS orders stamps oldest first, undated and unparseable last, and calls
+// two stamps for one instant equal.
+func compareTS(a, b string) int {
+	if a == b {
+		return 0
+	}
+	at, aok := parseTS(a)
+	bt, bok := parseTS(b)
+	if aok != bok {
+		return boolCompare(bok, aok)
+	}
+	if aok {
+		return at.Compare(bt)
+	}
+	return 0
 }
 
 // parseTS answers an empty stamp without time.Parse, whose error is an

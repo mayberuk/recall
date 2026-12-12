@@ -51,6 +51,12 @@ type Query struct {
 	// depending on the query shape — too much to charge every search for a
 	// figure most callers never ask for.
 	CountWords bool
+
+	// PerTurn returns one hit per matched turn, standing for all of its matches
+	// (see schema.Hit.Count), instead of one hit per match. Ranking needs only
+	// the count and the best match, and a broad query matched 8.1M times in 203k
+	// turns.
+	PerTurn bool
 }
 
 // Match is how a query was read and what the returned turns actually carry. A
@@ -288,21 +294,60 @@ func substitute(turns []schema.Turn, q Query, res *Result, m *matcher, want map[
 
 // appendHits records one turn's matches at a term count below the best seen so
 // far, which are kept only in case nothing ever reaches the full query.
-func appendHits(dst []schema.Hit, turn *schema.Turn, m *matcher, spans *[]span, buf, raw []byte, found int, carried []bool) []schema.Hit {
+func appendHits(dst []schema.Hit, turn *schema.Turn, m *matcher, spans *[]span, buf, raw []byte, found int, carried []bool, perTurn bool) []schema.Hit {
 	for j := range carried {
 		carried[j] = carried[j] || m.carried[j]
 	}
 	*spans = m.collect(*spans, buf, raw)
-	for _, s := range *spans {
-		dst = append(dst, schema.Hit{
-			Turn:   turn,
-			Offset: s.offset,
-			Length: s.length,
-			Match:  s.kind,
-			Terms:  found,
-		})
+	return appendTurn(dst, turn, *spans, found, perTurn)
+}
+
+// appendTurn records one turn's spans as hits: one per span, or one for the
+// turn whose best span is the one ranking would pick — a whole word over a
+// word's start over its inside, then the earliest, then the first emitted.
+func appendTurn(dst []schema.Hit, turn *schema.Turn, spans []span, found int, perTurn bool) []schema.Hit {
+	if !perTurn {
+		for _, s := range spans {
+			dst = append(dst, schema.Hit{
+				Turn:   turn,
+				Offset: s.offset,
+				Length: s.length,
+				Match:  s.kind,
+				Terms:  found,
+			})
+		}
+		return dst
 	}
-	return dst
+	if len(spans) == 0 {
+		return dst
+	}
+	best, first := spans[0], spans[0].offset
+	for _, s := range spans[1:] {
+		first = min(first, s.offset)
+		if r := kindOrder(s.kind) - kindOrder(best.kind); r > 0 || (r == 0 && s.offset < best.offset) {
+			best = s
+		}
+	}
+	return append(dst, schema.Hit{
+		Turn:   turn,
+		Offset: best.offset,
+		Length: best.length,
+		Match:  best.kind,
+		Terms:  found,
+		Count:  len(spans),
+		First:  first,
+	})
+}
+
+func kindOrder(k schema.MatchKind) int {
+	switch k {
+	case schema.MatchWord:
+		return 2
+	case schema.MatchPrefix:
+		return 1
+	default:
+		return 0
+	}
 }
 
 // normalize copies the requested tiers into schema order, dropping repeats and

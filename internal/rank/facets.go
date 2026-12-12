@@ -49,7 +49,7 @@ func facet(hits []schema.Hit, value func(schema.Hit) string) []Facet {
 			t = &tally{sessions: make(map[string]struct{})}
 			counts[v] = t
 		}
-		t.hits++
+		t.hits += Matches(h)
 		t.sessions[h.Session] = struct{}{}
 	}
 

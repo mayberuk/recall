@@ -20,7 +20,7 @@ type spanKey struct {
 }
 
 // Dedup returns the hits with redundant copies of a record removed, in input
-// order, plus the number dropped. The key is deliberately not the uuid alone:
+// order, plus the number of matches dropped. The key is deliberately not the uuid alone:
 // 3,402 uuids on this machine carry two different sessionIds, because a fork
 // rewrites the session on the records it carries forward, and collapsing those
 // would delete the turn from one of the two sessions it genuinely belongs to.
@@ -60,6 +60,7 @@ func Dedup(hits []schema.Hit) ([]schema.Hit, int) {
 	}
 
 	kept := make([]schema.Hit, 0, len(hits))
+	dropped := 0
 	var seen map[spanKey]struct{}
 	runStart, cur, ascending := 0, int32(-1), true
 	prev := int32(-1)
@@ -74,6 +75,7 @@ func Dedup(hits []schema.Hit) ([]schema.Hit, int) {
 			}
 			k := spanKey{cur, h.Offset, h.Length}
 			if _, dup := seen[k]; dup {
+				dropped += Matches(h)
 				continue
 			}
 			seen[k] = struct{}{}
@@ -84,11 +86,26 @@ func Dedup(hits []schema.Hit) ([]schema.Hit, int) {
 			runStart, prev, ascending = len(kept), cur, true
 		}
 		if repeats(kept[runStart:], h, &ascending) {
+			dropped += Matches(h)
 			continue
 		}
 		kept = append(kept, h)
 	}
-	return kept, len(hits) - len(kept)
+	return kept, dropped
+}
+
+// Matches is how many matches h stands for: its Count from a per-turn search,
+// one otherwise.
+func Matches(h schema.Hit) int {
+	return max(h.Count, 1)
+}
+
+// lead is the offset h sorts by: its earliest match.
+func lead(h schema.Hit) int {
+	if h.Count > 1 {
+		return h.First
+	}
+	return h.Offset
 }
 
 // repeats reports whether run already holds h's span. The matcher emits a turn's
