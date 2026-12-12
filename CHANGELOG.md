@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-12
+
+### Changed
+
+- **A ranked search carries one hit per matched turn, not one per match.** `find`, `turns` and
+  `when` only ever print a turn's best match and how many it holds, yet a broad query carried
+  every match through deduplication, grouping and collapse: 8.1M hits for 203k turns. Each hit now
+  stands for its turn's matches and every count is weighed by them, so the rankings, counts and
+  printed turns are unchanged. `find e --all --results` went from 315 s and 43 GB to 3.6 s and
+  5.0 GB, and `find x --all --results --tools` from 50 s and 8.2 GB to 3.4 s and 6.1 GB. `show`
+  still sees every match.
+- **An undated turn is not parsed as a time.** Ranking and the `when` timeline called
+  `time.Parse` on every empty stamp, and the error it returns is an allocation: a third of a broad
+  query's allocation.
+
+### Fixed
+
+- **The skipped-turn counts in the coverage footer are exact.** The parallel scan workers
+  incremented them without synchronisation and could lose a count.
+
 ## [1.3.0] - 2026-12-12
 
 ### Changed
