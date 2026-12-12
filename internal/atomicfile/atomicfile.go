@@ -31,38 +31,10 @@ func Write(path string, data []byte) error {
 
 // WriteMode replaces path's contents with data and forces mode.
 func WriteMode(path string, data []byte, mode os.FileMode) error {
-	dir := filepath.Dir(path)
-
-	tmp, err := os.CreateTemp(dir, ".recall-tmp-*")
-	if err != nil {
-		return fperr.New(fperr.AtomicWriteFailed, "cannot create a temp file in %s: %v", dir, err)
-	}
-	tmpName := tmp.Name()
-
-	cleanup := func(cause error) error {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return cause
-	}
-
-	if _, err := tmp.Write(data); err != nil {
-		return cleanup(fperr.New(fperr.AtomicWriteFailed, "cannot write %s: %v", tmpName, err))
-	}
-	if err := tmp.Sync(); err != nil {
-		return cleanup(fperr.New(fperr.AtomicWriteFailed, "cannot fsync %s: %v", tmpName, err))
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		return cleanup(fperr.New(fperr.AtomicWriteFailed, "cannot set mode on %s: %v", tmpName, err))
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return fperr.New(fperr.AtomicWriteFailed, "cannot close %s: %v", tmpName, err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
-		return fperr.New(fperr.AtomicWriteFailed, "cannot rename %s to %s: %v", tmpName, path, err)
-	}
-	return nil
+	return replace(path, mode, func(f *os.File) error {
+		_, err := f.Write(data)
+		return err
+	})
 }
 
 // WriteStream replaces path with whatever fill writes, keeping the target's
@@ -73,22 +45,31 @@ func WriteStream(path string, fill func(w io.Writer) error) error {
 	if fi, err := os.Stat(path); err == nil {
 		mode = fi.Mode().Perm()
 	}
+	return replace(path, mode, func(f *os.File) error {
+		bw := bufio.NewWriterSize(f, 1<<20)
+		if err := fill(bw); err != nil {
+			return err
+		}
+		return bw.Flush()
+	})
+}
+
+func replace(path string, mode os.FileMode, write func(f *os.File) error) error {
 	dir := filepath.Dir(path)
+
 	tmp, err := os.CreateTemp(dir, ".recall-tmp-*")
 	if err != nil {
 		return fperr.New(fperr.AtomicWriteFailed, "cannot create a temp file in %s: %v", dir, err)
 	}
 	tmpName := tmp.Name()
+
 	cleanup := func(cause error) error {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
 		return cause
 	}
-	bw := bufio.NewWriterSize(tmp, 1<<20)
-	if err := fill(bw); err != nil {
-		return cleanup(fperr.New(fperr.AtomicWriteFailed, "cannot write %s: %v", tmpName, err))
-	}
-	if err := bw.Flush(); err != nil {
+
+	if err := write(tmp); err != nil {
 		return cleanup(fperr.New(fperr.AtomicWriteFailed, "cannot write %s: %v", tmpName, err))
 	}
 	if err := tmp.Sync(); err != nil {

@@ -2,6 +2,7 @@ package atomicfile
 
 import (
 	"errors"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -237,5 +238,71 @@ func TestWriteFailsWhenTheTargetIsAnExistingDirectory(t *testing.T) {
 		if e.Name() != "archive.bin" {
 			t.Errorf("directory holds an unexpected entry %q; the temp file was not cleaned up", e.Name())
 		}
+	}
+}
+
+func TestWriteStreamReplacesContentsAndKeepsMode(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "conversation.turns")
+	if err := WriteMode(p, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := WriteStream(p, func(w io.Writer) error {
+		for _, part := range []string{"new ", "in ", "parts"} {
+			if _, err := io.WriteString(w, part); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "new in parts" {
+		t.Errorf("contents = %q, want %q", got, "new in parts")
+	}
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != 0o600 {
+		t.Errorf("mode = %04o, want 0600", got)
+	}
+}
+
+func TestWriteStreamFillErrorLeavesTheOriginalAndNoTemp(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "conversation.turns")
+	const original = "the only surviving copy"
+	if err := Write(p, []byte(original)); err != nil {
+		t.Fatal(err)
+	}
+	cause := errors.New("source went away mid-fold")
+	err := WriteStream(p, func(w io.Writer) error {
+		if _, err := io.WriteString(w, "half a file"); err != nil {
+			return err
+		}
+		return cause
+	})
+	var coded *fperr.Error
+	if !errors.As(err, &coded) || coded.Code != fperr.AtomicWriteFailed {
+		t.Errorf("error = %v, want code %s", err, fperr.AtomicWriteFailed)
+	}
+	got, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != original {
+		t.Errorf("contents = %q, want the original %q", got, original)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Errorf("directory holds %v, want only the target", entries)
 	}
 }
