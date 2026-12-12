@@ -80,7 +80,7 @@ func TestBlockDecodeAgreesWithTheSequentialWalk(t *testing.T) {
 		t.Fatalf("the fixture framed into %d blocks, too few to decode concurrently", len(marks))
 	}
 
-	got, ok := decodeBlocks(blob, marks, nil)
+	got, ok := decodeBlocks(blob, marks, nil, nil)
 	if !ok {
 		t.Fatal("decodeBlocks declined a table it had just been given by openFrames")
 	}
@@ -147,7 +147,7 @@ func TestBlockDecodeDeclinesAnOffsetInsideAFrame(t *testing.T) {
 	// One byte into the frame is never a frame boundary: it lands inside the
 	// leading length varint of the record the block was supposed to start on.
 	marks[1].off++
-	if _, ok := decodeBlocks(blob, marks, nil); ok {
+	if _, ok := decodeBlocks(blob, marks, nil, nil); ok {
 		t.Fatal("decodeBlocks accepted an offset that is not a frame boundary")
 	}
 	if got := decodeSequentially(t, blob); len(got) != 200 {
@@ -167,7 +167,7 @@ func TestBlockDecodeDeclinesAWrongTurnCount(t *testing.T) {
 	}
 
 	marks[1].turns++
-	if _, ok := decodeBlocks(blob, marks, nil); ok {
+	if _, ok := decodeBlocks(blob, marks, nil, nil); ok {
 		t.Fatal("decodeBlocks accepted a block claiming more turns than it frames")
 	}
 }
@@ -186,7 +186,7 @@ func TestBlockDecodeDeclinesABlockThatStopsShort(t *testing.T) {
 	}
 
 	marks[1].turns--
-	if _, ok := decodeBlocks(blob, marks, nil); ok {
+	if _, ok := decodeBlocks(blob, marks, nil, nil); ok {
 		t.Fatal("decodeBlocks accepted a block that leaves framed turns unread")
 	}
 }
@@ -201,7 +201,7 @@ func TestBlockDecodeLeavesTheCallersTurnsAloneWhenItDeclines(t *testing.T) {
 	marks[1].off++
 
 	held := []schema.Turn{{UUID: "already-here"}, {UUID: "and-here"}}
-	got, ok := decodeBlocks(blob, marks, held)
+	got, ok := decodeBlocks(blob, marks, held, nil)
 	if ok {
 		t.Fatal("decodeBlocks accepted a broken table")
 	}
@@ -274,7 +274,7 @@ func TestTheConcurrentDecodeDoesNotAllocatePerTurn(t *testing.T) {
 			t.Fatalf("%d turns framed into %d blocks, too few to decode concurrently", turns, len(marks))
 		}
 		return allocsPerDecode(5, func() {
-			if _, ok := decodeBlocks(blob, marks, nil); !ok {
+			if _, ok := decodeBlocks(blob, marks, nil, nil); !ok {
 				t.Fatal("decodeBlocks declined its own table")
 			}
 		})

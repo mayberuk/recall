@@ -812,7 +812,7 @@ func TestCommitSkipsContentBoundsForAnUnparseableTimestamp(t *testing.T) {
 	entries := []entry{{Turn: schema.Turn{Session: "s", UUID: "u", TS: "not-a-timestamp", Text: "x"}}}
 	now := marksets{mark: map[string]int64{}, mtime: map[string]int64{}, oldest: map[string]int64{}}
 
-	res, err := s.commit(Result{}, Coverage{}, meta{}, entries, now, true, map[schema.Tier]bool{schema.TierConversation: true})
+	res, err := s.commit(Result{}, Coverage{}, meta{}, &held{}, entries, now, true, map[schema.Tier]bool{schema.TierConversation: true})
 	if err != nil {
 		t.Fatalf("commit: %v", err)
 	}
@@ -833,7 +833,7 @@ func TestCommitStopsAtTheFirstWriteFailureAndWritesNothingAfterIt(t *testing.T) 
 	}
 	now := marksets{mark: map[string]int64{}, mtime: map[string]int64{}, oldest: map[string]int64{}}
 
-	if _, err := s.commit(Result{}, Coverage{}, meta{}, nil, now, true, map[schema.Tier]bool{}); err == nil {
+	if _, err := s.commit(Result{}, Coverage{}, meta{}, &held{}, nil, now, true, map[schema.Tier]bool{}); err == nil {
 		t.Fatal("commit succeeded writing metadata over a directory")
 	}
 	if _, err := os.Stat(s.CursorPath()); err == nil {
@@ -853,7 +853,7 @@ func TestCommitStopsAtAWriteCursorFailure(t *testing.T) {
 	}
 	now := marksets{mark: map[string]int64{}, mtime: map[string]int64{}, oldest: map[string]int64{}}
 
-	if _, err := s.commit(Result{}, Coverage{}, meta{}, nil, now, true, map[schema.Tier]bool{}); err == nil {
+	if _, err := s.commit(Result{}, Coverage{}, meta{}, &held{}, nil, now, true, map[schema.Tier]bool{}); err == nil {
 		t.Fatal("commit succeeded writing the cursor over a directory")
 	}
 	if _, err := os.Stat(s.ChecksumsPath()); err == nil {
@@ -870,7 +870,7 @@ func TestCommitPropagatesAWriteChecksumsFailure(t *testing.T) {
 	}
 	now := marksets{mark: map[string]int64{}, mtime: map[string]int64{}, oldest: map[string]int64{}}
 
-	if _, err := s.commit(Result{}, Coverage{}, meta{}, nil, now, true, map[schema.Tier]bool{}); err == nil {
+	if _, err := s.commit(Result{}, Coverage{}, meta{}, &held{}, nil, now, true, map[schema.Tier]bool{}); err == nil {
 		t.Fatal("commit succeeded writing the checksums over a directory")
 	}
 }

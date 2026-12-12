@@ -107,6 +107,7 @@ func lookupClient(id string) (mcp.Client, error) {
 // errOut, which the protocol revision blesses for a stdio server and tells
 // clients not to read as a failure signal.
 func mcpServe(errOut io.Writer) error {
+	archive.UseHeapReads()
 	err := mcp.Serve(context.Background(), mcp.Options{
 		Version:  version,
 		Searcher: newVerbSearcher(errOut),

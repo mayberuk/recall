@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-12
+
+### Changed
+
+- **An update writes what arrived, not the archive.** Every call used to read all three tier files
+  into memory, re-sort them and write 5 GB back, and the garbage collector let the heap reach twice
+  that: a broad query peaked at 21 GB and took a minute, a narrow one with a refresh at 16 GB. New
+  turns now go to a per-tier `.tail` file, deduplicated against a `keys` index of the base files,
+  so an ordinary call writes kilobytes. Tails fold into the base once they pass 32 MB, by a
+  streaming merge that copies base frames by byte range and writes exactly what a cold build would.
+  On a 1.9M-turn archive a narrow search with a refresh went from 16.4 GB and 33 s to 2.0 GB and
+  0.2 s, and a broad one from 21.1 GB and 63 s to 3.9 GB and 4 s.
+- **Tier files are memory-mapped** on Linux and macOS, so the text a search scans is page cache
+  the kernel can drop rather than heap it cannot. `recall mcp serve` keeps heap reads, because it
+  outlives the files a fold replaces.
+- **A hit points at its turn** instead of copying ten strings into itself (48 bytes, from 184),
+  which is most of a broad query's memory: `find x --all` collects eight million of them.
+- **A 2 GiB soft memory limit** is set unless `GOMEMLIMIT` already is.
+- Archive metadata is format 3. Format 2 is read as it stands and gets its key index from one scan
+  on the first update; nothing is rebuilt from the session store.
+
+### Fixed
+
+- **An update killed between two file renames no longer loses turns.** One record yields turns in
+  several tier files, each replaced by its own rename, and the archive now holds each record per
+  file. Concurrent updates are serialised by a lock on the archive directory; readers take none.
+
 ## [1.2.0] - 2026-08-27
 
 ### Added

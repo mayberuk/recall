@@ -237,7 +237,7 @@ func TestRankRecentOrdersNewestFirst(t *testing.T) {
 
 func TestRankSortsUndatedSessionsLast(t *testing.T) {
 	hits := []schema.Hit{
-		{Session: "undated", UUID: "u1", Tier: schema.TierConversation, Author: schema.AuthorHuman},
+		{Turn: &schema.Turn{Session: "undated", UUID: "u1", Tier: schema.TierConversation, Author: schema.AuthorHuman}},
 		hit("dated", "d1", at(10)),
 	}
 

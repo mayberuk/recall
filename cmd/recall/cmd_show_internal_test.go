@@ -141,7 +141,7 @@ func TestClampBoundsAValueToTheRange(t *testing.T) {
 }
 
 func matched(signal float64, occ int, ts string) rank.Matched {
-	return rank.Matched{Hit: schema.Hit{TS: ts}, Occurrences: occ, Signal: signal}
+	return rank.Matched{Hit: schema.Hit{Turn: &schema.Turn{TS: ts}}, Occurrences: occ, Signal: signal}
 }
 
 // TestBestTurnsBreaksTiesInDeclaredOrder pins all four tiebreak levels named

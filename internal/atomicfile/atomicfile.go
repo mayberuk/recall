@@ -8,8 +8,10 @@
 package atomicfile
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -29,6 +31,30 @@ func Write(path string, data []byte) error {
 
 // WriteMode replaces path's contents with data and forces mode.
 func WriteMode(path string, data []byte, mode os.FileMode) error {
+	return replace(path, mode, func(f *os.File) error {
+		_, err := f.Write(data)
+		return err
+	})
+}
+
+// WriteStream replaces path with whatever fill writes, keeping the target's
+// current mode, so a file larger than memory never has to exist as one buffer.
+// A fill error leaves the target untouched.
+func WriteStream(path string, fill func(w io.Writer) error) error {
+	mode := defaultMode
+	if fi, err := os.Stat(path); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	return replace(path, mode, func(f *os.File) error {
+		bw := bufio.NewWriterSize(f, 1<<20)
+		if err := fill(bw); err != nil {
+			return err
+		}
+		return bw.Flush()
+	})
+}
+
+func replace(path string, mode os.FileMode, write func(f *os.File) error) error {
 	dir := filepath.Dir(path)
 
 	tmp, err := os.CreateTemp(dir, ".recall-tmp-*")
@@ -43,7 +69,7 @@ func WriteMode(path string, data []byte, mode os.FileMode) error {
 		return cause
 	}
 
-	if _, err := tmp.Write(data); err != nil {
+	if err := write(tmp); err != nil {
 		return cleanup(fperr.New(fperr.AtomicWriteFailed, "cannot write %s: %v", tmpName, err))
 	}
 	if err := tmp.Sync(); err != nil {
