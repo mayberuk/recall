@@ -60,22 +60,19 @@ const (
 	MatchInside MatchKind = "inside" // interior: "no" in "know"
 )
 
-// Hit is one match inside a turn. Offset and Length locate the match within
-// Text so a renderer can highlight without re-searching. Terms is how many of
-// the query's terms the turn carries, which is what lets a query degrade to its
-// best partial match instead of to nothing.
+// Hit is one match inside a turn. It points at the turn rather than copying its
+// fields: a broad query matches millions of times, and the nine strings a copy
+// carried made a hit 184 bytes where the pointer makes it 48. Offset and Length
+// locate the match within Text so a renderer can highlight without
+// re-searching. Terms is how many of the query's terms the turn carries, which
+// is what lets a query degrade to its best partial match instead of to nothing.
+//
+// The turn is shared, never owned: writing through a hit's promoted fields
+// rewrites the turn for every other hit and every later search.
 type Hit struct {
-	Session string
-	UUID    string
-	TS      string
-	Tier    Tier
-	Author  Author
-	Agent   string
-	Repo    string
-	Branch  string
-	Offset  int
-	Length  int
-	Match   MatchKind
-	Terms   int
-	Text    string
+	*Turn
+	Offset int
+	Length int
+	Match  MatchKind
+	Terms  int
 }

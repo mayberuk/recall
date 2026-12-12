@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -108,6 +109,14 @@ type meta struct {
 	// per-file skew is measured against. A resumed read only sees the new bytes,
 	// so this is carried forward rather than recomputed.
 	Oldest map[string]int64 `json:"oldest"`
+
+	// Tails records each tier's tail file: turns archived since the last fold,
+	// kept apart so an update writes them and not the whole base. Absent means
+	// no tail.
+	Tails map[string]tierState `json:"tails,omitempty"`
+
+	// Keys records the key index over the base files. Turns counts its records.
+	Keys *tierState `json:"keys,omitempty"`
 }
 
 // compare is the archive's total order. It is a function of a turn's own fields
@@ -156,7 +165,13 @@ func (s *Store) loadMeta() (meta, bool) {
 		return meta{}, false
 	}
 	var m meta
-	if err := json.Unmarshal(data, &m); err != nil || m.Version != formatVersion {
+	if err := json.Unmarshal(data, &m); err != nil {
+		return meta{}, false
+	}
+	// Version 2 is version 3 with no tail and no key index, both of which an
+	// update derives, so it is read rather than rebuilt from a session store
+	// cleanup may already have emptied.
+	if m.Version != formatVersion && m.Version != 2 {
 		return meta{}, false
 	}
 	s.recordTurnHints(m)
@@ -167,9 +182,23 @@ func (s *Store) recordTurnHints(m meta) {
 	if s.turnHints == nil {
 		s.turnHints = make(map[schema.Tier]int, len(tierFiles))
 	}
-	for _, tier := range tierFiles {
-		s.turnHints[tier] = m.Tiers[string(tier)].Turns
+	s.tails = 0
+	for i, tier := range tierFiles {
+		s.turnHints[tier] = m.Tiers[string(tier)].Turns + m.Tails[string(tier)].Turns
+		if m.Tails[string(tier)].Bytes > 0 {
+			s.tails |= 1 << i
+		}
 	}
+}
+
+// tailHint reports whether the metadata last read or written names a tail for
+// tier.
+func (s *Store) tailHint(tier schema.Tier) bool {
+	if s.turnHints == nil {
+		s.loadMeta()
+	}
+	i := slices.Index(tierFiles, fileFor(tier))
+	return i >= 0 && s.tails&(1<<i) != 0
 }
 
 // turnHint sizes one tier's decode. It reads the metadata only if no pass has
@@ -323,10 +352,14 @@ func (f *frames) next() (entry, bool) {
 // else — so a caller without the metadata to hand passes zero. Verify is what
 // holds the recorded count to account.
 func (s *Store) readTier(tier schema.Tier, hint int, dst []entry) ([]entry, bool) {
+	return s.readEntries(s.TierPath(tier), hint, dst)
+}
+
+func (s *Store) readEntries(path string, hint int, dst []entry) ([]entry, bool) {
 	if dst == nil {
 		dst = make([]entry, 0, hint)
 	}
-	data, err := readWhole(s.TierPath(tier))
+	data, err := readTierFile(path)
 	if err != nil {
 		return dst, os.IsNotExist(err)
 	}
@@ -357,7 +390,7 @@ func (s *Store) readTier(tier schema.Tier, hint int, dst []entry) ([]entry, bool
 // ends exactly where the next block starts. An offset landing mid-frame fails one
 // of them, which is what keeps a table that disagrees with the bytes from
 // decoding into plausible nonsense.
-func decodeBlocks(b []byte, marks []block, dst []schema.Turn) ([]schema.Turn, bool) {
+func decodeBlocks(b []byte, marks []block, dst []schema.Turn, seqs []int32) ([]schema.Turn, bool) {
 	workers := min(runtime.GOMAXPROCS(0), len(marks))
 	if workers < 2 {
 		return dst, false
@@ -414,7 +447,10 @@ func decodeBlocks(b []byte, marks []block, dst []schema.Turn) ([]schema.Turn, bo
 						return
 					}
 					f.turn(&turns[k])
-					f.num()
+					seq := f.num()
+					if seqs != nil {
+						seqs[slot-marks[i].turns+k-base] = int32(seq)
+					}
 					if f.bad {
 						failed.Store(true)
 						return
@@ -437,32 +473,77 @@ func decodeBlocks(b []byte, marks []block, dst []schema.Turn) ([]schema.Turn, bo
 
 // readTurns decodes one tier file straight into turns. The update path needs the
 // per-record sequence number and a search does not, so a search never pays for
-// the entry-to-Turn copy that carrying it would cost.
-func (s *Store) readTurns(tier schema.Tier, dst []schema.Turn) ([]schema.Turn, bool) {
-	data, err := readWhole(s.TierPath(tier))
+// the entry-to-Turn copy that carrying it would cost. withSeqs asks for the
+// sequence numbers anyway, alongside, which merging a tail needs.
+func (s *Store) readTurns(tier schema.Tier, dst []schema.Turn, withSeqs bool) ([]schema.Turn, []int32, bool) {
+	data, err := readTierFile(s.TierPath(tier))
 	if err != nil {
-		return dst, os.IsNotExist(err)
+		return dst, nil, os.IsNotExist(err)
 	}
 	f, marks, ok := openFrames(data)
 	if !ok {
-		return dst, false
+		return dst, nil, false
 	}
 	// The frames carry no agent: a tier file belongs to one store, so framing
 	// it would write the same short string a few hundred thousand times. The
 	// store stamps it back on afterwards instead.
 	base := len(dst)
-	if out, ok := decodeBlocks(data, marks, dst); ok {
-		return s.stampOrigin(out, base), true
+	var seqs []int32
+	if withSeqs {
+		total := 0
+		for _, m := range marks {
+			total += m.turns
+		}
+		seqs = make([]int32, total)
 	}
+	if out, ok := decodeBlocks(data, marks, dst, seqs); ok {
+		return s.stampOrigin(out, base), seqs, true
+	}
+	seqs = seqs[:0]
 	for !f.done() {
 		dst = append(dst, schema.Turn{})
 		f.turn(&dst[len(dst)-1])
-		f.num() // Seq, framed per turn and unread here
+		seq := f.num()
+		if withSeqs {
+			seqs = append(seqs, int32(seq))
+		}
 		if f.bad {
-			return s.stampOrigin(dst[:len(dst)-1], base), false
+			if withSeqs {
+				seqs = seqs[:len(seqs)-1]
+			}
+			return s.stampOrigin(dst[:len(dst)-1], base), seqs, false
 		}
 	}
-	return s.stampOrigin(dst, base), true
+	return s.stampOrigin(dst, base), seqs, true
+}
+
+// readTail reads one tier's tail file, or nothing when it has none.
+func (s *Store) readTail(tier schema.Tier) ([]entry, bool) {
+	return s.readEntries(s.TailPath(tier), 0, nil)
+}
+
+// tierTurns is one tier file's turns in the archive's order, its tail merged in.
+//
+// Only a tail the metadata names is read: one a crash left behind either
+// repeats the base or holds turns the cursor never claimed, which the next
+// update reads again. The tail is opened before the base. An update that folds the tail writes the
+// new base before it removes the tail, so this order sees either the old pair,
+// or the old tail with the new base, whose overlap mergeTail drops; never the
+// old base with the tail already gone.
+func (s *Store) tierTurns(tier schema.Tier, dst []schema.Turn) ([]schema.Turn, bool) {
+	var tail []entry
+	tailOK := true
+	if s.tailHint(tier) {
+		tail, tailOK = s.readTail(tier)
+	}
+	if len(tail) == 0 {
+		out, _, ok := s.readTurns(tier, dst, false)
+		return out, ok && tailOK
+	}
+	at := len(dst)
+	out, seqs, ok := s.readTurns(tier, dst, true)
+	merged := mergeTail(out[at:], seqs, tail)
+	return append(out[:at], merged...), ok && tailOK
 }
 
 func (s *Store) stampOrigin(turns []schema.Turn, from int) []schema.Turn {
@@ -499,7 +580,7 @@ func (s *Store) Turns(want ...schema.Tier) ([]schema.Turn, error) {
 	turns := make([]schema.Turn, 0, total)
 	for _, file := range files {
 		var ok bool
-		turns, ok = s.readTurns(file, turns)
+		turns, ok = s.tierTurns(file, turns)
 		if !ok {
 			return nil, fperr.New(fperr.BadArchive,
 				"archive at %s did not read cleanly; run `recall doctor`", s.TierPath(file))
@@ -508,16 +589,16 @@ func (s *Store) Turns(want ...schema.Tier) ([]schema.Turn, error) {
 	return turns, nil
 }
 
+// loadEntries reads every turn the archive holds, base and tail, into memory.
+// Only tests call it: at full size this is the cost the tail exists to avoid.
 func (s *Store) loadEntries() ([]entry, bool) {
-	total := 0
-	for _, tier := range tierFiles {
-		total += s.turnHint(tier)
-	}
-	out := make([]entry, 0, total)
+	var out []entry
 	clean := true
 	for _, tier := range tierFiles {
 		var ok bool
 		out, ok = s.readTier(tier, 0, out)
+		clean = clean && ok
+		out, ok = s.readEntries(s.TailPath(tier), 0, out)
 		clean = clean && ok
 	}
 	return out, clean

@@ -5,7 +5,22 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"sync/atomic"
 )
+
+var heapReads atomic.Bool
+
+// UseHeapReads makes every later tier read copy the file into the heap rather
+// than map it. A long-running process needs this: mappings are never unmapped,
+// so a server that outlived several compactions would pin each replaced file.
+func UseHeapReads() { heapReads.Store(true) }
+
+func readTierFile(path string) ([]byte, error) {
+	if heapReads.Load() {
+		return readWhole(path)
+	}
+	return mapWhole(path)
+}
 
 // minParallelRead is how many bytes a goroutine's slice of a tier file must
 // carry to be worth its own read. Filling 4 MB costs a few hundred microseconds
@@ -22,11 +37,10 @@ var minParallelRead int64 = 4 << 20
 // time is a single core's memory bandwidth against sixteen. Over the real 282 MB
 // archive this is 5.6 ms where os.ReadFile is 16.9 ms.
 //
-// mmap was measured against this and lost, which is worth recording because the
-// performance plan called for it: it came in at 9.0 ms once the page faults a
-// sequential decode has to take are counted, and it would have cost a build-tag
-// split, a mapping deliberately never unmapped, and a truncation of a mapped
-// file as a new way to crash.
+// mmap is slower over a small archive (9.0 ms against 5.6 ms over 282 MB, once
+// the page faults are counted) but is what a one-shot search uses: at 5 GB a
+// heap copy is 5 GB of anonymous memory the kernel cannot drop, where a mapping
+// is page cache it can. readTierFile picks between them.
 //
 // Concurrent ReadAt is safe by contract: it takes the offset as an argument
 // rather than from the file, so the goroutines share no position to race over.

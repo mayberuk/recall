@@ -303,19 +303,11 @@ func scanRange(turns []schema.Turn, q Query, m *matcher, want map[schema.Tier]bo
 		spans = m.collect(spans, buf, rawBytes(turn.Text))
 		for _, s := range spans {
 			sh.hits = append(sh.hits, schema.Hit{
-				Session: turn.Session,
-				UUID:    turn.UUID,
-				TS:      turn.TS,
-				Tier:    turn.Tier,
-				Author:  turn.Author,
-				Agent:   turn.Agent,
-				Repo:    turn.Repo,
-				Branch:  turn.Branch,
-				Offset:  s.offset,
-				Length:  s.length,
-				Match:   s.kind,
-				Terms:   found,
-				Text:    turn.Text,
+				Turn:   turn,
+				Offset: s.offset,
+				Length: s.length,
+				Match:  s.kind,
+				Terms:  found,
 			})
 		}
 	}
@@ -358,6 +350,22 @@ func mergeShards(shards []shard, res *Result, terms int) merged {
 	}
 	out.carried = make([]bool, terms)
 	out.belowCarried = make([]bool, terms)
+	var nHits, nBelow int
+	for i := range shards {
+		switch shards[i].need {
+		case best:
+			nHits += len(shards[i].hits)
+			nBelow += len(shards[i].below)
+		case best - 1:
+			nBelow += len(shards[i].hits)
+		}
+	}
+	if best > 0 {
+		out.hits = make([]schema.Hit, 0, nHits)
+		if best < terms {
+			out.below = make([]schema.Hit, 0, nBelow)
+		}
+	}
 
 	sessions := make(map[string]*sessionState, 128)
 	for i := range shards {

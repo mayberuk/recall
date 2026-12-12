@@ -164,7 +164,18 @@ func (s *Store) sourceAt(path string) (source, error) {
 }
 
 // Update brings the archive level with the corpus and reports what it did.
+//
+// New turns go to the tail files, and only a tail past tailCeiling is folded
+// into the base. Rewriting the base on every update was the cost of every
+// search: the calling agent's own transcript has always grown, so every call
+// decoded and re-encoded the whole archive.
 func (s *Store) Update() (Result, error) {
+	unlock, err := lockDir(s.dir)
+	if err != nil {
+		return Result{}, fperr.New(fperr.AtomicWriteFailed, "cannot lock %s: %v", s.dir, err)
+	}
+	defer unlock()
+
 	var res Result
 
 	prev, metaOK := s.loadMeta()
@@ -193,11 +204,10 @@ func (s *Store) Update() (Result, error) {
 	res.FilesSkipped = len(now.mark)
 
 	rewrite := res.Rebuilt || len(jobs) > 0
-	var entries []entry
-	seen := map[string]bool{}
+	var st held
 	if rewrite {
 		var ok bool
-		entries, ok = s.loadEntries()
+		st, ok = s.loadHeld(prev, res.Rebuilt)
 		if !ok {
 			// A partial load means the marks describe turns the archive may not
 			// hold, so every mark is re-derived from zero.
@@ -206,14 +216,10 @@ func (s *Store) Update() (Result, error) {
 			jobs, now = split(live, was)
 			res.FilesSkipped = len(now.mark)
 		}
-		for _, e := range entries {
-			if e.UUID != "" {
-				seen[dedupKey(e)] = false
-			}
-		}
 	}
 
-	held := len(entries)
+	var entries []entry
+	seen := map[string]bool{}
 	touched := map[schema.Tier]bool{}
 	for i, rr := range s.readAll(jobs) {
 		j := jobs[i]
@@ -233,7 +239,7 @@ func (s *Store) Update() (Result, error) {
 			res.FilesAppended++
 		}
 		var added, collapsed int
-		entries, added, collapsed = merge(entries, rr.entries, seen, touched)
+		entries, added, collapsed = merge(entries, rr.entries, seen, st.holds, touched)
 		res.TurnsAdded += added
 		res.Collapsed += collapsed
 		now.mark[j.src.rel] = rr.mark
@@ -257,13 +263,111 @@ func (s *Store) Update() (Result, error) {
 	// turn that arrived with an identity keeps it — a decoder that read one
 	// out of the transcript knows more than a walk from the cwd can.
 	repos := map[string]string{}
-	for i := held; i < len(entries); i++ {
+	for i := range entries {
 		if entries[i].Repo == "" {
 			entries[i].Repo = s.repo(entries[i].CWD, repos)
 		}
 	}
 
-	return s.commit(res, cov, prev, entries, now, rewrite, touched)
+	return s.commit(res, cov, prev, &st, entries, now, rewrite, touched)
+}
+
+// held is what the archive already holds, as far as an update needs to know it
+// to fold new turns in: the base files by digest, and the tails whole.
+type held struct {
+	keys     keyIndex
+	tails    map[schema.Tier][]entry
+	tailKeys map[string]bool
+
+	// dirty marks a tail that must be rewritten whether or not this run adds to
+	// it: one the metadata does not describe, or one holding turns the base
+	// already has, both of which a crash between a fold's steps leaves behind.
+	dirty map[schema.Tier]bool
+
+	// scanned is set when the key index was rebuilt from the base rather than
+	// read, so it is written out with whatever this run commits.
+	scanned bool
+}
+
+// holds reports whether a record key is already archived.
+func (h *held) holds(key string) bool {
+	return h.tailKeys[key] || h.keys.holdsRecord(digestString(key))
+}
+
+// loadHeld reads the tails and the key index. Every tail file that frames is
+// read, whatever the metadata says: a tail only ever holds real turns, and the
+// ones the base already has are dropped here by digest. A rebuild rescans the
+// base rather than trust an index the metadata did not vouch for.
+func (s *Store) loadHeld(m meta, rebuild bool) (held, bool) {
+	h := held{tails: map[schema.Tier][]entry{}, tailKeys: map[string]bool{}, dirty: map[schema.Tier]bool{}}
+	clean := true
+	if k, ok := s.loadKeys(m); ok && !rebuild {
+		h.keys = k
+	} else {
+		k, ok := s.scanBase()
+		h.keys, h.scanned = k, true
+		clean = ok
+	}
+	for _, tier := range tierFiles {
+		fi, err := os.Stat(s.TailPath(tier))
+		if err != nil {
+			if m.Tails[string(tier)].Bytes != 0 {
+				h.dirty[tier] = true
+			}
+			continue
+		}
+		if fi.Size() != m.Tails[string(tier)].Bytes {
+			h.dirty[tier] = true
+		}
+		tail, ok := s.readTail(tier)
+		clean = clean && ok
+		kept := tail[:0]
+		var frame []byte
+		for _, e := range tail {
+			if e.UUID != "" {
+				if h.keys.holdsRecord(recordDigest(e)) {
+					continue
+				}
+			} else {
+				frame = appendEntry(frame[:0], e)
+				if h.keys.holdsFrame(digestBytes(frame)) {
+					continue
+				}
+			}
+			kept = append(kept, e)
+		}
+		if len(kept) != len(tail) {
+			h.dirty[tier] = true
+		}
+		h.tails[tier] = kept
+		for _, e := range kept {
+			if e.UUID != "" {
+				h.tailKeys[dedupKey(e)] = true
+			}
+		}
+	}
+	return h, clean
+}
+
+// dropHeldFrames removes the uuid-less turns the base already holds. Such a
+// turn has no dedup key, so a whole-file re-read archives it again, and in one
+// sorted file encodeTier would drop the copy as identical to its neighbour.
+func dropHeldFrames(tail []entry, k *keyIndex) []entry {
+	if len(k.frames) == 0 {
+		return tail
+	}
+	kept := tail[:0]
+	var frame []byte
+	for _, e := range tail {
+		if e.UUID == "" {
+			frame = appendEntry(frame[:0], e)
+			if k.holdsFrame(digestBytes(frame)) {
+				continue
+			}
+		}
+		kept = append(kept, e)
+	}
+	return kept
 }
 
 // archiveIntact is the corruption check the unchanged-corpus path can afford: a
@@ -550,24 +654,23 @@ func dedupKey(e entry) string { return e.Session + "\x00" + e.UUID }
 // and numbered from zero, so Seq == 0 is where one record's turns begin, and a
 // record is kept or skipped whole — otherwise a record yielding a conversation
 // turn and an invocation turn would lose the second.
-// seen holds three states, which is what makes the collapsed count mean the same
-// thing on a cold build and on a forced re-read: absent is new, present-and-false
-// is held from the archive but not yet met in this run, present-and-true is met
-// in this run. Only a second sighting inside one run is a duplicate copy; meeting
-// an already-archived record again is the same copy, not another one.
-func merge(dst, src []entry, seen map[string]bool, touched map[schema.Tier]bool) (out []entry, added, collapsed int) {
+// seen is the records met in this run and archived reports the ones already
+// held, which is what makes the collapsed count mean the same thing on a cold
+// build and on a forced re-read: only a second sighting inside one run is a
+// duplicate copy; meeting an already-archived record again is the same copy,
+// not another one.
+func merge(dst, src []entry, seen map[string]bool, archived func(key string) bool, touched map[schema.Tier]bool) (out []entry, added, collapsed int) {
 	skip := false
 	for _, e := range src {
 		if e.Seq == 0 {
 			skip = false
 			if e.UUID != "" {
 				key := dedupKey(e)
-				metThisRun, held := seen[key]
 				switch {
-				case metThisRun:
+				case seen[key]:
 					collapsed++
 					skip = true
-				case held:
+				case archived(key):
 					skip = true
 					seen[key] = true
 				default:
@@ -596,43 +699,78 @@ func (s *Store) repo(cwd string, cache map[string]string) string {
 	return v
 }
 
-// commit sorts, writes, and reports. The write order is load-bearing: archive,
-// then metadata, then cursor. A crash before the cursor lands leaves marks that
-// under-report what was read, so the next run re-reads and dedup absorbs it; a
-// cursor written first would claim turns the archive does not hold.
-func (s *Store) commit(res Result, cov Coverage, prev meta, entries []entry, now marksets, rewrite bool, touched map[schema.Tier]bool) (Result, error) {
+// commit writes and reports. The write order is load-bearing: turns, then key
+// index, then metadata, then cursor. A crash before the cursor lands leaves marks
+// that under-report what was read, so the next run re-reads and dedup absorbs
+// it; a cursor written first would claim turns the archive does not hold. A
+// folded tail is removed last, and until then a reader sees its turns twice and
+// mergeTail drops the copy.
+func (s *Store) commit(res Result, cov Coverage, prev meta, h *held, entries []entry, now marksets, rewrite bool, touched map[schema.Tier]bool) (Result, error) {
 	next := prev
+	next.Version = formatVersion
+	var folded []schema.Tier
 	if rewrite {
-		parts := map[schema.Tier][]entry{}
-		sessions := map[string]bool{}
+		tails := map[schema.Tier][]entry{}
+		for _, tier := range tierFiles {
+			tails[tier] = h.tails[tier]
+		}
 		for _, e := range entries {
 			file := fileFor(e.Tier)
-			parts[file] = append(parts[file], e)
-			sessions[e.Session] = true
-			t, terr := time.Parse(time.RFC3339, e.TS)
-			if terr != nil {
-				continue
-			}
-			if cov.ContentFrom.IsZero() || t.Before(cov.ContentFrom) {
-				cov.ContentFrom = t
-			}
-			if t.After(cov.ContentTo) {
-				cov.ContentTo = t
+			tails[file] = append(tails[file], e)
+		}
+		for _, tier := range tierFiles {
+			if touched[tier] || h.dirty[tier] {
+				slices.SortFunc(tails[tier], compare)
+				tails[tier] = dropHeldFrames(tails[tier], &h.keys)
 			}
 		}
 
-		next.Tiers = map[string]tierState{}
-		total := 0
-		for _, tier := range tierFiles {
-			state, err := s.writeTier(tier, parts[tier], prev, res.Rebuilt || touched[tier])
-			if err != nil {
-				return res, err
+		from, to := unstamp(prev.ContentFrom), unstamp(prev.ContentTo)
+		if res.Rebuilt {
+			from, to = h.keys.from, h.keys.to
+			for _, tier := range tierFiles {
+				from, to = widenContent(from, to, tails[tier])
 			}
-			next.Tiers[string(tier)] = state
-			total += state.Turns
+		} else {
+			from, to = widenContent(from, to, entries)
 		}
-		next.Turns = total
-		next.Sessions = len(sessions)
+		cov.ContentFrom, cov.ContentTo = from, to
+
+		var baseBytes int64
+		for _, tier := range tierFiles {
+			baseBytes += prev.Tiers[string(tier)].Bytes
+		}
+		fold := res.Rebuilt || baseBytes < compactFloor
+		blobs := map[schema.Tier][]byte{}
+		kept := map[schema.Tier]int{}
+		if !fold {
+			var tailBytes int64
+			for _, tier := range tierFiles {
+				if touched[tier] || h.dirty[tier] {
+					blobs[tier], kept[tier] = encodeTier(tails[tier])
+					tailBytes += int64(len(blobs[tier]))
+				} else {
+					tailBytes += prev.Tails[string(tier)].Bytes
+				}
+			}
+			fold = tailBytes > tailCeiling
+		}
+
+		var err error
+		if fold {
+			folded, err = s.fold(&next, prev, h, tails, res.Rebuilt)
+		} else {
+			err = s.writeTails(&next, prev, h, tails, blobs, kept)
+		}
+		if err != nil {
+			return res, err
+		}
+
+		next.Turns = 0
+		for _, tier := range tierFiles {
+			next.Turns += next.Tiers[string(tier)].Turns + next.Tails[string(tier)].Turns
+		}
+		next.Sessions = sessionCount(&h.keys, tails)
 		next.ContentFrom = stamp(cov.ContentFrom)
 		next.ContentTo = stamp(cov.ContentTo)
 		res.Wrote = true
@@ -644,7 +782,6 @@ func (s *Store) commit(res Result, cov Coverage, prev meta, entries []entry, now
 	cov.Sessions = next.Sessions
 	res.Coverage = cov
 
-	next.Version = formatVersion
 	next.LiveFrom = stamp(cov.LiveFrom)
 	next.LiveFiles = cov.LiveFiles
 	next.MaxFileSkew = int64(cov.MaxFileSkew)
@@ -664,27 +801,122 @@ func (s *Store) commit(res Result, cov Coverage, prev meta, entries []entry, now
 	if err := s.writeChecksums(); err != nil {
 		return res, err
 	}
+	for _, tier := range folded {
+		if err := os.Remove(s.TailPath(tier)); err != nil && !os.IsNotExist(err) {
+			return res, fperr.New(fperr.AtomicWriteFailed, "cannot remove the folded %s tail: %v", tier, err)
+		}
+	}
 	res.Wrote = true
 	return res, nil
 }
 
-// writeTier re-frames one tier only when that tier gained turns. A tier nobody
-// added to is byte-identical to what is already on disk, and the result tier is
-// 208 MB of it.
-func (s *Store) writeTier(tier schema.Tier, entries []entry, prev meta, changed bool) (tierState, error) {
-	if !changed {
-		if state, ok := prev.Tiers[string(tier)]; ok {
-			if fi, err := os.Stat(s.TierPath(tier)); err == nil && fi.Size() == state.Bytes {
-				return state, nil
+// writeTails writes the tail of every tier that changed and leaves the base
+// files and the key index as they are, except for an index a scan had to
+// rebuild, which is written so the next update need not scan again.
+func (s *Store) writeTails(next *meta, prev meta, h *held, tails map[schema.Tier][]entry, blobs map[schema.Tier][]byte, kept map[schema.Tier]int) error {
+	next.Tails = map[string]tierState{}
+	for _, tier := range tierFiles {
+		blob, changed := blobs[tier]
+		switch {
+		case !changed:
+			if st, ok := prev.Tails[string(tier)]; ok && st.Bytes > 0 {
+				next.Tails[string(tier)] = st
+			}
+		case kept[tier] == 0:
+			if err := os.Remove(s.TailPath(tier)); err != nil && !os.IsNotExist(err) {
+				return fperr.New(fperr.AtomicWriteFailed, "cannot remove the empty %s tail: %v", tier, err)
+			}
+		default:
+			if err := atomicfile.Write(s.TailPath(tier), blob); err != nil {
+				return fperr.New(fperr.AtomicWriteFailed, "cannot write the %s tail: %v", tier, err)
+			}
+			next.Tails[string(tier)] = tierState{Checksum: checksum(blob), Bytes: int64(len(blob)), Turns: kept[tier]}
+		}
+	}
+	if len(next.Tails) == 0 {
+		next.Tails = nil
+	}
+	if h.scanned {
+		st, err := s.writeKeys(&h.keys)
+		if err != nil {
+			return err
+		}
+		next.Keys = &st
+	}
+	return nil
+}
+
+// fold merges each tail into its base file and extends the key index over what
+// was folded. A rebuild folds every tier, re-framing whatever of the base still
+// reads, which is what brings a truncated tier back level with its metadata.
+func (s *Store) fold(next *meta, prev meta, h *held, tails map[schema.Tier][]entry, all bool) ([]schema.Tier, error) {
+	next.Tiers = map[string]tierState{}
+	var folded []schema.Tier
+	for _, tier := range tierFiles {
+		if !all && len(tails[tier]) == 0 {
+			if st, ok := prev.Tiers[string(tier)]; ok {
+				if fi, err := os.Stat(s.TierPath(tier)); err == nil && fi.Size() == st.Bytes {
+					next.Tiers[string(tier)] = st
+					continue
+				}
+			}
+		}
+		st, err := s.compactTier(tier, tails[tier])
+		if err != nil {
+			return nil, err
+		}
+		next.Tiers[string(tier)] = st
+		folded = append(folded, tier)
+		var frame []byte
+		for _, e := range tails[tier] {
+			frame = appendEntry(frame[:0], e)
+			h.keys.add(e, frame)
+		}
+	}
+	h.keys.settle()
+	st, err := s.writeKeys(&h.keys)
+	if err != nil {
+		return nil, err
+	}
+	next.Keys = &st
+	next.Tails = nil
+	for _, tier := range tierFiles {
+		if _, err := os.Stat(s.TailPath(tier)); err == nil && !slices.Contains(folded, tier) {
+			folded = append(folded, tier)
+		}
+	}
+	return folded, nil
+}
+
+// sessionCount is how many sessions the base and the tails hold between them.
+func sessionCount(k *keyIndex, tails map[schema.Tier][]entry) int {
+	n := len(k.sessions)
+	extra := map[string]bool{}
+	for _, tier := range tierFiles {
+		for _, e := range tails[tier] {
+			if !extra[e.Session] && !k.holdsSession(digestString(e.Session)) {
+				extra[e.Session] = true
+				n++
 			}
 		}
 	}
-	slices.SortFunc(entries, compare)
-	blob, kept := encodeTier(entries)
-	if err := atomicfile.Write(s.TierPath(tier), blob); err != nil {
-		return tierState{}, fperr.New(fperr.AtomicWriteFailed, "cannot write the %s tier: %v", tier, err)
+	return n
+}
+
+func widenContent(from, to time.Time, entries []entry) (time.Time, time.Time) {
+	for _, e := range entries {
+		t, err := time.Parse(time.RFC3339, e.TS)
+		if err != nil {
+			continue
+		}
+		if from.IsZero() || t.Before(from) {
+			from = t
+		}
+		if t.After(to) {
+			to = t
+		}
 	}
-	return tierState{Checksum: checksum(blob), Bytes: int64(len(blob)), Turns: kept}, nil
+	return from, to
 }
 
 func sameMeta(a, b meta) bool {

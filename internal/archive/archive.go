@@ -20,11 +20,12 @@ import (
 )
 
 const (
-	formatVersion = 2
+	formatVersion = 3
 
 	cursorName    = "cursor"
 	metaName      = "meta.json"
 	checksumsName = "checksums"
+	keysName      = "keys"
 )
 
 // Options configures a Store. Resolve is injected because archive is built in
@@ -92,6 +93,10 @@ type Store struct {
 	// and not a cache of the metadata itself. The number only ever becomes a slice
 	// capacity, so a wrong one costs a regrowth.
 	turnHints map[schema.Tier]int
+
+	// tails is a bit per tierFiles entry, set when the same metadata names a
+	// tail for that tier.
+	tails uint8
 }
 
 // Dir is where the archive lives: $RECALL_HOME, else $XDG_DATA_HOME/recall,
@@ -229,6 +234,15 @@ func (s *Store) Agent() schema.Agent { return s.agent }
 func (s *Store) TierPath(tier schema.Tier) string {
 	return filepath.Join(s.dir, string(fileFor(tier))+".turns")
 }
+
+// TailPath is the file holding one tier's turns archived since the last fold
+// into TierPath, in the same framing.
+func (s *Store) TailPath(tier schema.Tier) string {
+	return filepath.Join(s.dir, string(fileFor(tier))+".tail")
+}
+
+// KeysPath is the key index over the base tier files.
+func (s *Store) KeysPath() string { return filepath.Join(s.dir, keysName) }
 
 // CursorPath is the per-file mark list.
 func (s *Store) CursorPath() string { return filepath.Join(s.dir, cursorName) }

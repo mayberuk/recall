@@ -65,41 +65,30 @@ func (s *Store) Verify() (Report, error) {
 	for _, tier := range tierFiles {
 		want := m.Tiers[string(tier)]
 		tr := TierReport{Tier: tier, Path: s.TierPath(tier), Expected: want.Checksum}
-
-		blob, err := os.ReadFile(tr.Path)
-		if err != nil {
-			if os.IsNotExist(err) && want.Bytes == 0 {
-				rep.Tiers = append(rep.Tiers, tr)
-				continue
-			}
-			rep.Problems = append(rep.Problems, fmt.Sprintf("%s tier is unreadable: %v", tier, err))
-			rep.Tiers = append(rep.Tiers, tr)
-			continue
+		turns, ok := s.verifyFile(&rep, string(tier)+" tier", tr.Path, want, sessions, &tr)
+		if ok {
+			rep.Turns += turns
 		}
-		tr.Bytes = int64(len(blob))
-		tr.Checksum = checksum(blob)
-		if tr.Checksum != tr.Expected {
-			rep.Problems = append(rep.Problems, fmt.Sprintf("%s tier checksum does not match the metadata", tier))
-		}
-		if tr.Bytes != want.Bytes {
-			rep.Problems = append(rep.Problems, fmt.Sprintf("%s tier is %d bytes, metadata says %d", tier, tr.Bytes, want.Bytes))
-		}
-
-		entries, clean := s.readTier(tier, want.Turns, nil)
-		tr.Turns = len(entries)
-		for _, e := range entries {
-			sessions[e.Session] = true
-		}
-		switch {
-		case !clean:
-			rep.Problems = append(rep.Problems, fmt.Sprintf("%s tier does not frame cleanly; it ends mid-record", tier))
-		case tr.Turns != want.Turns:
-			rep.Problems = append(rep.Problems, fmt.Sprintf("%s tier holds %d turns, metadata says %d", tier, tr.Turns, want.Turns))
-		}
-		rep.Turns += tr.Turns
 		rep.Tiers = append(rep.Tiers, tr)
+
+		tail := m.Tails[string(tier)]
+		var tailReport TierReport
+		turns, ok = s.verifyFile(&rep, string(tier)+" tail", s.TailPath(tier), tail, sessions, &tailReport)
+		if ok {
+			rep.Turns += turns
+		}
 	}
 	rep.Sessions = len(sessions)
+
+	if m.Keys != nil {
+		data, err := readWhole(s.KeysPath())
+		switch {
+		case err != nil:
+			rep.Problems = append(rep.Problems, fmt.Sprintf("key index is unreadable: %v", err))
+		case checksum(data) != m.Keys.Checksum || int64(len(data)) != m.Keys.Bytes:
+			rep.Problems = append(rep.Problems, "key index does not match the metadata; the next update rebuilds it")
+		}
+	}
 
 	if rep.Turns != m.Turns {
 		rep.Problems = append(rep.Problems, fmt.Sprintf("archive holds %d turns, metadata says %d", rep.Turns, m.Turns))
@@ -110,4 +99,36 @@ func (s *Store) Verify() (Report, error) {
 
 	rep.OK = len(rep.Problems) == 0
 	return rep, nil
+}
+
+// verifyFile checks one framed file against its recorded state: checksum, size,
+// clean framing and turn count. A file the state says is empty may be absent.
+func (s *Store) verifyFile(rep *Report, what, path string, want tierState, sessions map[string]bool, tr *TierReport) (int, bool) {
+	data, err := readTierFile(path)
+	if err != nil {
+		if os.IsNotExist(err) && want.Bytes == 0 {
+			return 0, true
+		}
+		rep.Problems = append(rep.Problems, fmt.Sprintf("%s is unreadable: %v", what, err))
+		return 0, false
+	}
+	tr.Bytes = int64(len(data))
+	tr.Checksum = checksum(data)
+	if tr.Checksum != want.Checksum {
+		rep.Problems = append(rep.Problems, fmt.Sprintf("%s checksum does not match the metadata", what))
+	}
+	if tr.Bytes != want.Bytes {
+		rep.Problems = append(rep.Problems, fmt.Sprintf("%s is %d bytes, metadata says %d", what, tr.Bytes, want.Bytes))
+	}
+	clean := walkFrames(data, func(e *entry, _ []byte) {
+		tr.Turns++
+		sessions[e.Session] = true
+	})
+	switch {
+	case !clean:
+		rep.Problems = append(rep.Problems, fmt.Sprintf("%s does not frame cleanly; it ends mid-record", what))
+	case tr.Turns != want.Turns:
+		rep.Problems = append(rep.Problems, fmt.Sprintf("%s holds %d turns, metadata says %d", what, tr.Turns, want.Turns))
+	}
+	return tr.Turns, true
 }

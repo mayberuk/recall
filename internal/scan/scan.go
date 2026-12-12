@@ -295,19 +295,11 @@ func appendHits(dst []schema.Hit, turn *schema.Turn, m *matcher, spans *[]span, 
 	*spans = m.collect(*spans, buf, raw)
 	for _, s := range *spans {
 		dst = append(dst, schema.Hit{
-			Session: turn.Session,
-			UUID:    turn.UUID,
-			TS:      turn.TS,
-			Tier:    turn.Tier,
-			Author:  turn.Author,
-			Agent:   turn.Agent,
-			Repo:    turn.Repo,
-			Branch:  turn.Branch,
-			Offset:  s.offset,
-			Length:  s.length,
-			Match:   s.kind,
-			Terms:   found,
-			Text:    turn.Text,
+			Turn:   turn,
+			Offset: s.offset,
+			Length: s.length,
+			Match:  s.kind,
+			Terms:  found,
 		})
 	}
 	return dst

@@ -48,17 +48,7 @@ func row(t *testing.T, session string) walletRow {
 var base = time.Date(2026, 6, 10, 9, 0, 0, 0, time.UTC)
 
 func hit(session, uuid string, opts ...func(*schema.Hit)) schema.Hit {
-	h := schema.Hit{
-		Session: session,
-		UUID:    uuid,
-		TS:      base.Format(time.RFC3339),
-		Tier:    schema.TierConversation,
-		Author:  schema.AuthorAssistant,
-		Repo:    fixtures.RepoRemote,
-		Branch:  "main",
-		Text:    "wallet",
-		Length:  6,
-	}
+	h := schema.Hit{Turn: &schema.Turn{Session: session, UUID: uuid, TS: base.Format(time.RFC3339), Tier: schema.TierConversation, Author: schema.AuthorAssistant, Repo: fixtures.RepoRemote, Branch: "main", Text: "wallet"}, Length: 6}
 	for _, o := range opts {
 		o(&h)
 	}

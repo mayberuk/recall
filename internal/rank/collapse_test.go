@@ -8,18 +8,7 @@ import (
 )
 
 func hitAt(session, uuid string, offset int, kind schema.MatchKind, author schema.Author, text string) schema.Hit {
-	return schema.Hit{
-		Session: session,
-		UUID:    uuid,
-		TS:      "2026-08-01T10:00:00Z",
-		Tier:    schema.TierConversation,
-		Author:  author,
-		Offset:  offset,
-		Length:  5,
-		Match:   kind,
-		Terms:   1,
-		Text:    text,
-	}
+	return schema.Hit{Turn: &schema.Turn{Session: session, UUID: uuid, TS: "2026-08-01T10:00:00Z", Tier: schema.TierConversation, Author: author, Text: text}, Offset: offset, Length: 5, Match: kind, Terms: 1}
 }
 
 // Six query terms landing in one long turn used to print as six lines, each a
