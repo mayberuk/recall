@@ -82,7 +82,7 @@ func show(args []string, out io.Writer) error {
 	query := strings.TrimSpace(strings.Join(words[1:], " "))
 
 	tiers := scan.Tiers(results, tools)
-	c, err := openCorpus(cmd.noUpdate, tiers)
+	c, err := openCorpus(cmd.noUpdate, tiers, nil)
 	if err != nil {
 		return err
 	}

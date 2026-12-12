@@ -2,6 +2,7 @@ package main
 
 import (
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -113,8 +114,8 @@ func TestTheCallingSessionIsExcludedAndCounted(t *testing.T) {
 	if !keep(&schema.Turn{Session: "other"}) {
 		t.Error("another session was excluded")
 	}
-	if f.dropped.self != 1 {
-		t.Errorf("counted %d skipped turns, want 1 — the footer reports the count, not the setting", f.dropped.self)
+	if got := f.snapshot().self; got != 1 {
+		t.Errorf("counted %d skipped turns, want 1 — the footer reports the count, not the setting", got)
 	}
 	if got := f.snapshot().narrowings(); len(got) != 1 {
 		t.Errorf("narrowings %v, want one line naming --include-self", got)
@@ -287,8 +288,8 @@ func TestDropRecallExcludesAndCountsRecallsOwnOutput(t *testing.T) {
 	if keep(recallOutput) {
 		t.Error("recall's own output was searched despite --include-recall being unset")
 	}
-	if f.dropped.recall != 1 {
-		t.Errorf("counted %d dropped turns, want 1", f.dropped.recall)
+	if got := f.snapshot().recall; got != 1 {
+		t.Errorf("counted %d dropped turns, want 1", got)
 	}
 	if !keep(&schema.Turn{Tier: schema.TierConversation, Text: "ordinary prose"}) {
 		t.Error("ordinary conversation was excluded by --include-recall's default")
@@ -340,5 +341,27 @@ func TestNotIsRepeatable(t *testing.T) {
 	}
 	if len(l) != 2 {
 		t.Errorf("--not kept %d of 2 terms; the last one would silently win", len(l))
+	}
+}
+
+// The scan runs the predicate from one goroutine per shard, so a session or a
+// run of recall's own output that straddles two shards is counted from both.
+func TestDropCountsAreExactAcrossParallelScanWorkers(t *testing.T) {
+	f := filter{self: "mine", dropRecall: true}
+	keep := f.keep()
+	const workers, each = 8, 500
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range each {
+				keep(&schema.Turn{Session: "mine"})
+			}
+		}()
+	}
+	wg.Wait()
+	if got := f.snapshot().self; got != workers*each {
+		t.Errorf("counted %d skipped turns, want %d", got, workers*each)
 	}
 }

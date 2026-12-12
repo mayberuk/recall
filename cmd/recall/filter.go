@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/mayberuk/recall/internal/fperr"
@@ -117,10 +118,13 @@ type filter struct {
 	// dropped counts what each default exclusion actually removed, so the
 	// coverage line reports a narrowing that happened rather than one that was
 	// merely configured.
-	dropped *drops
+	dropped *dropCounts
 }
 
 type drops struct{ self, recall int }
+
+// dropCounts is drops as the scan's parallel workers bump it.
+type dropCounts struct{ self, recall atomic.Int64 }
 
 // snapshot is what the exclusions have removed so far. A caller takes one right
 // after the search it wants to report on, because the same predicate runs again
@@ -129,7 +133,7 @@ func (f filter) snapshot() drops {
 	if f.dropped == nil {
 		return drops{}
 	}
-	return *f.dropped
+	return drops{self: int(f.dropped.self.Load()), recall: int(f.dropped.recall.Load())}
 }
 
 func (f filter) empty() bool {
@@ -143,7 +147,7 @@ func (f *filter) keep() func(*schema.Turn) bool {
 		return nil
 	}
 	if f.dropped == nil {
-		f.dropped = &drops{}
+		f.dropped = &dropCounts{}
 	}
 	return func(t *schema.Turn) bool {
 		switch {
@@ -156,13 +160,13 @@ func (f *filter) keep() func(*schema.Turn) bool {
 		case f.session != "" && !strings.HasPrefix(t.Session, f.session):
 			return false
 		case f.self != "" && t.Session == f.self:
-			f.dropped.self++
+			f.dropped.self.Add(1)
 			return false
 		case f.dropRecall && isRecallOutput(t):
-			f.dropped.recall++
+			f.dropped.recall.Add(1)
 			return false
 		}
-		if f.since.IsZero() && f.until.IsZero() {
+		if (f.since.IsZero() && f.until.IsZero()) || t.TS == "" {
 			return true
 		}
 		ts, err := time.Parse(time.RFC3339, t.TS)

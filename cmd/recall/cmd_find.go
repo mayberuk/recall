@@ -61,12 +61,16 @@ func find(args []string, out, errOut io.Writer) error {
 		return err
 	}
 
-	corp, err := openCorpus(f.NoUpdate, scan.Tiers(f.Results, f.Tools))
+	sc := scopeOf(f)
+	corp, err := openCorpus(f.NoUpdate, scan.Tiers(f.Results, f.Tools), &sc)
 	if err != nil {
 		return err
 	}
 
 	s := corp.search(q, f, rank.Concentration)
+	if corp.loadErr != nil {
+		return corp.loadErr
+	}
 	view := render.Find{
 		Verb:      "find",
 		Query:     q,
@@ -98,6 +102,9 @@ func find(args []string, out, errOut io.Writer) error {
 		view.Sessions = sessions
 		if len(sessions) == 0 {
 			view.Elsewhere, view.Terms = corp.elsewhere(q, f, s.scope)
+			if corp.loadErr != nil {
+				return nil, corp.loadErr
+			}
 			if len(view.Terms) == 0 && len(view.Elsewhere) == 0 {
 				view.Terms = termViews(s.scan.Terms)
 			}

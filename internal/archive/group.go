@@ -122,6 +122,17 @@ func (g *Group) Turns(want ...schema.Tier) ([]schema.Turn, error) {
 	return mergeTurns(parts, total), nil
 }
 
+// TurnsWhere is Store.TurnsWhere for a group of one store. A larger group reads
+// every store whole: block summaries are per store, and the merge across stores
+// is not worth narrowing.
+func (g *Group) TurnsWhere(keep func(repo string) bool, want ...schema.Tier) ([]schema.Turn, func() ([]schema.Turn, error), error) {
+	if len(g.stores) == 1 {
+		return g.stores[0].TurnsWhere(keep, want...)
+	}
+	turns, err := g.Turns(want...)
+	return turns, func() ([]schema.Turn, error) { return turns, nil }, err
+}
+
 // mergeTurns interleaves slices that are each already in the archive's order.
 // It only ever takes from the front of one, so nothing is reordered within a
 // store — which is what carries over the part of that order a decoded turn

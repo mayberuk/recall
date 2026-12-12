@@ -55,7 +55,7 @@ func resume(args []string, out, errw io.Writer) error {
 		return fperr.New(fperr.ArgError, "resume needs a session id, e.g. `recall resume b5ddc1af`")
 	}
 
-	c, err := openCorpus(false, []schema.Tier{schema.TierConversation})
+	c, err := openCorpus(false, []schema.Tier{schema.TierConversation}, nil)
 	if err != nil {
 		return err
 	}

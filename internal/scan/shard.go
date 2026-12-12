@@ -282,7 +282,7 @@ func scanRange(turns []schema.Turn, q Query, m *matcher, want map[schema.Tier]bo
 			// Once one turn has carried every term it never will be used, and
 			// holding it costs a hit per occurrence for the rest of the walk.
 			if need < len(m.terms) {
-				below = appendHits(below, turn, m, &spans, buf, rawBytes(turn.Text), found, belowCarried)
+				below = appendHits(below, turn, m, &spans, buf, rawBytes(turn.Text), found, belowCarried, q.PerTurn)
 			}
 			continue
 		case found > need:
@@ -301,15 +301,7 @@ func scanRange(turns []schema.Turn, q Query, m *matcher, want map[schema.Tier]bo
 			carried[j] = carried[j] || m.carried[j]
 		}
 		spans = m.collect(spans, buf, rawBytes(turn.Text))
-		for _, s := range spans {
-			sh.hits = append(sh.hits, schema.Hit{
-				Turn:   turn,
-				Offset: s.offset,
-				Length: s.length,
-				Match:  s.kind,
-				Terms:  found,
-			})
-		}
+		sh.hits = appendTurn(sh.hits, turn, spans, found, q.PerTurn)
 	}
 
 	sh.need, sh.below, sh.carried, sh.belowCarried = need, below, carried, belowCarried

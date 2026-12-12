@@ -75,4 +75,10 @@ type Hit struct {
 	Length int
 	Match  MatchKind
 	Terms  int
+
+	// Count is how many matches the hit stands for when the search returned one
+	// hit per matched turn; zero means it is a single match. Offset, Length and
+	// Match are then the best of them, and First is the earliest offset.
+	Count int
+	First int
 }

@@ -6,6 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-12
+
+### Changed
+
+- **A ranked search carries one hit per matched turn, not one per match.** `find`, `turns` and
+  `when` only ever print a turn's best match and how many it holds, yet a broad query carried
+  every match through deduplication, grouping and collapse: 8.1M hits for 203k turns. Each hit now
+  stands for its turn's matches and every count is weighed by them, so the rankings, counts and
+  printed turns are unchanged. `find e --all --results` went from 315 s and 43 GB to 3.6 s and
+  5.0 GB, and `find x --all --results --tools` from 50 s and 8.2 GB to 3.4 s and 6.1 GB. `show`
+  still sees every match.
+- **A repo-scoped search decodes only the blocks that can hold its repo.** Each base tier file
+  gets a small `.repos` summary beside it, naming the repos in each of its 256 KB blocks and bound
+  to the exact file it describes, by inode, size, mtime and a hash of the block table. `find`,
+  `turns` and `when` in a repo decode the blocks it names plus the tail, and filter as before. A
+  summary that is missing, damaged, stale or names an unknown tier means that tier is read whole.
+  A miss or a partial match still reads the whole archive for the elsewhere probes, from the same
+  files. On a 1.9M-turn archive `find archive --results` went from 0.98 s and 4.5 GB resident to
+  0.04 s and 55 MB cold, and from 0.37 s to 0.01 s warm. Only single-store reads on Linux and macOS
+  skip blocks. `recall doctor` still verifies every block. A damaged block the search skipped is
+  reported when a wider probe reads it, or by `recall doctor`.
+- **An undated turn is not parsed as a time.** Ranking and the `when` timeline called
+  `time.Parse` on every empty stamp, and the error it returns is an allocation: a third of a broad
+  query's allocation.
+
+### Fixed
+
+- **The skipped-turn counts in the coverage footer no longer lose increments.** The parallel scan
+  workers incremented them without synchronisation.
+
 ## [1.3.0] - 2026-12-12
 
 ### Changed
