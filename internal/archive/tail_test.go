@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -150,6 +151,31 @@ func TestTailUpdateLeavesTheBaseAndReadsLikeAColdBuild(t *testing.T) {
 	sameCoverage(t, "folded", res.Coverage, coldRes.Coverage)
 }
 
+// A reader that has already answered once must see a tail another process
+// committed since, not skip it on the metadata it read the first time.
+func TestAServedReaderSeesATailCommittedSince(t *testing.T) {
+	c := corpus(t)
+	restore := cut(t, c.Path(fixtures.FileNeedle))
+	w := storeWith(t, c.Root, "", tieredStrip)
+	mustUpdate(t, w)
+	r := storeWith(t, c.Root, w.Dir(), tieredStrip)
+	before := len(mustTurns(t, r))
+
+	keepTail(t)
+	restore()
+	mustUpdate(t, w)
+	if len(tailFiles(t, w)) == 0 {
+		t.Fatal("the update wrote no tail")
+	}
+	cold := storeWith(t, c.Root, "", tieredStrip)
+	mustUpdate(t, cold)
+	after := mustTurns(t, r)
+	if len(after) <= before {
+		t.Fatalf("the reader returned %d turns after the tail, %d before", len(after), before)
+	}
+	sameTurns(t, "a served reader after a tail", after, mustTurns(t, cold))
+}
+
 // A fold writes the new base before it removes the tail. A reader that opened
 // the tail first and the base after sees each folded turn twice, and must
 // return it once; the next update must clear the leftover tail.
@@ -170,6 +196,10 @@ func TestALeftoverTailAfterAFoldIsReadOnceAndCleared(t *testing.T) {
 	if len(leftover) == 0 {
 		t.Fatal("no tail to leave over")
 	}
+	// A reader that loaded the metadata while the tails were named, as one
+	// that started before the fold would have.
+	early := storeWith(t, c.Root, s.Dir(), tieredStrip)
+	early.loadMeta()
 	foldNext(t)
 	restoreB()
 	mustUpdate(t, s)
@@ -181,7 +211,8 @@ func TestALeftoverTailAfterAFoldIsReadOnceAndCleared(t *testing.T) {
 
 	cold := storeWith(t, c.Root, "", tieredStrip)
 	mustUpdate(t, cold)
-	sameTurns(t, "a leftover tail over its own fold", mustTurns(t, s), mustTurns(t, cold))
+	sameTurns(t, "a leftover tail over its own fold", mustTurns(t, early), mustTurns(t, cold))
+	sameTurns(t, "a leftover tail read after the fold", mustTurns(t, s), mustTurns(t, cold))
 
 	later := time.Now().Add(time.Minute)
 	if err := os.Chtimes(c.Path(fixtures.FileNeedle), later, later); err != nil {
@@ -454,6 +485,9 @@ func TestMergeTailOrdersTurnsAsOneSortedFileWould(t *testing.T) {
 // An update holds the archive lock for its whole run, so a second process waits
 // for the first instead of doing the same work alongside it.
 func TestUpdateWaitsForTheArchiveLock(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("the archive lock is an flock, which this platform does not take")
+	}
 	c := corpus(t)
 	s := storeWith(t, c.Root, "", tieredStrip)
 	unlock, err := lockDir(s.Dir())

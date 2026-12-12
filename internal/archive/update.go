@@ -203,16 +203,20 @@ func (s *Store) Update() (Result, error) {
 	jobs, now := split(live, was)
 	res.FilesSkipped = len(now.mark)
 
-	rewrite := res.Rebuilt || len(jobs) > 0
+	rewrite := res.Rebuilt || len(jobs) > 0 || s.strayTail(prev)
 	var st held
 	if rewrite {
 		var ok bool
-		st, ok = s.loadHeld(prev, res.Rebuilt)
+		if st, ok, err = s.loadHeld(prev, res.Rebuilt); err != nil {
+			return res, err
+		}
 		if !ok {
 			// An index read from disk carries no content range, and a rebuild
 			// takes the range from the index.
 			if !st.scanned {
-				st, _ = s.loadHeld(prev, true)
+				if st, _, err = s.loadHeld(prev, true); err != nil {
+					return res, err
+				}
 			}
 			// A partial load means the marks describe turns the archive may not
 			// hold, so every mark is re-derived from zero.
@@ -292,6 +296,10 @@ type held struct {
 	// scanned is set when the key index was rebuilt from the base rather than
 	// read, so it is written out with whatever this run commits.
 	scanned bool
+
+	// read is each tail file as loadHeld found it, so it is removed only if it
+	// is still that file.
+	read map[schema.Tier]os.FileInfo
 }
 
 // holds reports whether e's record is already archived in e's tier file.
@@ -304,8 +312,8 @@ func (h *held) holds(e entry) bool {
 // read, whatever the metadata says: a tail only ever holds real turns, and the
 // ones the base already has are dropped here by digest. A rebuild rescans the
 // base rather than trust an index the metadata did not vouch for.
-func (s *Store) loadHeld(m meta, rebuild bool) (held, bool) {
-	h := held{tails: map[schema.Tier][]entry{}, tailKeys: map[digest]bool{}, dirty: map[schema.Tier]bool{}}
+func (s *Store) loadHeld(m meta, rebuild bool) (held, bool, error) {
+	h := held{tails: map[schema.Tier][]entry{}, tailKeys: map[digest]bool{}, dirty: map[schema.Tier]bool{}, read: map[schema.Tier]os.FileInfo{}}
 	clean := true
 	if k, ok := s.loadKeys(m); ok && !rebuild {
 		h.keys = k
@@ -325,7 +333,13 @@ func (s *Store) loadHeld(m meta, rebuild bool) (held, bool) {
 		if fi.Size() != m.Tails[string(tier)].Bytes {
 			h.dirty[tier] = true
 		}
-		tail, ok := s.readTail(tier)
+		// A tail that will not read is not an empty tail: treating it as one
+		// would fold without its turns and then delete it.
+		tail, ok, err := s.readTail(tier)
+		if err != nil {
+			return h, false, fperr.New(fperr.BadArchive, "cannot read the %s tail: %v", tier, err)
+		}
+		h.read[tier] = fi
 		clean = clean && ok
 		kept := tail[:0]
 		var frame []byte
@@ -352,7 +366,43 @@ func (s *Store) loadHeld(m meta, rebuild bool) (held, bool) {
 			}
 		}
 	}
-	return h, clean
+	return h, clean, nil
+}
+
+// strayTail reports a tail file the metadata does not name: one a fold was
+// interrupted before removing, or one written before its metadata was. Only an
+// update can reconcile it against the base, so an unchanged corpus still runs one.
+func (s *Store) strayTail(m meta) bool {
+	for _, tier := range tierFiles {
+		if m.Tails[string(tier)].Bytes != 0 {
+			continue
+		}
+		if _, err := os.Lstat(s.TailPath(tier)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// removeTail deletes tier's tail only if it is still the file loadHeld read.
+// Where no lock serialises updates, another one may have written a tail since,
+// and deleting it would drop turns that update's cursor already claims.
+func (s *Store) removeTail(tier schema.Tier, h *held) error {
+	path := s.TailPath(tier)
+	now, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if was, ok := h.read[tier]; !ok || !os.SameFile(was, now) || was.Size() != now.Size() {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 // dropHeldFrames removes the uuid-less turns the base already holds. Such a
@@ -816,7 +866,7 @@ func (s *Store) commit(res Result, cov Coverage, prev meta, h *held, entries []e
 		return res, err
 	}
 	for _, tier := range folded {
-		if err := os.Remove(s.TailPath(tier)); err != nil && !os.IsNotExist(err) {
+		if err := s.removeTail(tier, h); err != nil {
 			return res, fperr.New(fperr.AtomicWriteFailed, "cannot remove the folded %s tail: %v", tier, err)
 		}
 	}
@@ -837,7 +887,7 @@ func (s *Store) writeTails(next *meta, prev meta, h *held, tails map[schema.Tier
 				next.Tails[string(tier)] = st
 			}
 		case kept[tier] == 0:
-			if err := os.Remove(s.TailPath(tier)); err != nil && !os.IsNotExist(err) {
+			if err := s.removeTail(tier, h); err != nil {
 				return fperr.New(fperr.AtomicWriteFailed, "cannot remove the empty %s tail: %v", tier, err)
 			}
 		default:

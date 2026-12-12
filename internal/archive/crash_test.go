@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/mayberuk/recall/internal/schema"
 )
 
 const crashSess = "5d0b7c46-8d05-4e93-a712-00000000000f"
@@ -37,10 +39,10 @@ func crashCorpus(t *testing.T) (root, file string) {
 	return root, filepath.Join(root, "-p", crashSess+".jsonl")
 }
 
-func coldCount(t *testing.T, root string) int {
+func coldTurns(t *testing.T, root string) []schema.Turn {
 	cold := storeWith(t, root, "", tieredStrip)
 	mustUpdate(t, cold)
-	return len(mustTurns(t, cold))
+	return mustTurns(t, cold)
 }
 
 // One record yields turns in several tier files, each replaced by its own rename.
@@ -60,21 +62,11 @@ func TestACrashBetweenTailRenamesLosesNoTurn(t *testing.T) {
 	copyFile(t, g.TailPath("conversation"), s.TailPath("conversation"))
 
 	mustUpdate(t, s)
-	got := len(mustTurns(t, s))
-	want := coldCount(t, root)
-	t.Logf("after recovery: %d turns, cold build %d", got, want)
-	if got != want {
-		t.Errorf("lost turns: %d vs %d", got, want)
-	}
+	sameTurns(t, "after recovery", mustTurns(t, s), coldTurns(t, root))
 	foldNext(t)
 	appendRecord(t, file, grownRecord(crashSess, "5d0b7c46-0000-4000-8000-000000000003", "2026-08-09T10:00:02.000Z", "charlie"))
 	mustUpdate(t, s)
-	got = len(mustTurns(t, s))
-	want = coldCount(t, root)
-	t.Logf("after fold: %d turns, cold build %d", got, want)
-	if got != want {
-		t.Errorf("lost turns after fold: %d vs %d", got, want)
-	}
+	sameTurns(t, "after the next fold", mustTurns(t, s), coldTurns(t, root))
 }
 
 // A fold killed after the conversation base's rename and before the invocation
@@ -98,13 +90,8 @@ func TestACrashBetweenBaseRenamesKeepsCommittedTailTurns(t *testing.T) {
 	mustUpdate(t, g)
 	copyFile(t, g.TierPath("conversation"), s.TierPath("conversation"))
 
-	res := mustUpdate(t, s)
-	got := len(mustTurns(t, s))
-	want := coldCount(t, root)
-	t.Logf("rebuilt=%v after recovery: %d turns, cold build %d", res.Rebuilt, got, want)
-	if got != want {
-		t.Errorf("lost turns: %d vs %d", got, want)
-	}
+	mustUpdate(t, s)
+	sameTurns(t, "after recovery", mustTurns(t, s), coldTurns(t, root))
 }
 
 // A tail that does not frame cleanly marks the load partial; the update then
@@ -133,15 +120,10 @@ func TestAPartialTailLoadKeepsTheContentRange(t *testing.T) {
 	res := mustUpdate(t, s)
 	cold := storeWith(t, root, "", tieredStrip)
 	coldRes := mustUpdate(t, cold)
-	t.Logf("rebuilt=%v content %s..%s; cold %s..%s; turns %d vs %d", res.Rebuilt,
-		res.Coverage.ContentFrom, res.Coverage.ContentTo, coldRes.Coverage.ContentFrom, coldRes.Coverage.ContentTo,
-		len(mustTurns(t, s)), len(mustTurns(t, cold)))
 	if !res.Coverage.ContentFrom.Equal(coldRes.Coverage.ContentFrom) {
-		t.Error("content-from differs from a cold build")
+		t.Errorf("content from %s, a cold build says %s", res.Coverage.ContentFrom, coldRes.Coverage.ContentFrom)
 	}
-	if got, want := len(mustTurns(t, s)), len(mustTurns(t, cold)); got != want {
-		t.Errorf("lost turns: %d vs %d", got, want)
-	}
+	sameTurns(t, "after a partial load", mustTurns(t, s), mustTurns(t, cold))
 }
 
 // A tail of the size the metadata records that still fails to frame reaches the
@@ -176,9 +158,7 @@ func TestACorruptTailOfTheRecordedSizeKeepsTheContentRange(t *testing.T) {
 	if !res.Coverage.ContentFrom.Equal(coldRes.Coverage.ContentFrom) {
 		t.Errorf("content from %s, a cold build says %s", res.Coverage.ContentFrom, coldRes.Coverage.ContentFrom)
 	}
-	if got, want := len(mustTurns(t, s)), len(mustTurns(t, cold)); got != want {
-		t.Errorf("lost turns: %d vs %d", got, want)
-	}
+	sameTurns(t, "after a partial load", mustTurns(t, s), mustTurns(t, cold))
 }
 
 // A tail the metadata names but the directory no longer holds carries turns the
@@ -194,7 +174,5 @@ func TestAMissingTailIsReadAgainFromItsTranscripts(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustUpdate(t, s)
-	if got, want := len(mustTurns(t, s)), coldCount(t, root); got != want {
-		t.Errorf("lost turns: %d vs %d", got, want)
-	}
+	sameTurns(t, "after a re-read", mustTurns(t, s), coldTurns(t, root))
 }

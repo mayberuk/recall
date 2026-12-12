@@ -47,7 +47,7 @@
     {
       "name": "BenchmarkLoad/small/conversation",
       "size": "small",
-      "allocs_per_op": 17,
+      "allocs_per_op": 19,
       "bytes_per_op": 861171
     },
     {

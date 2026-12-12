@@ -97,6 +97,11 @@ type Store struct {
 	// tails is a bit per tierFiles entry, set when the same metadata names a
 	// tail for that tier.
 	tails uint8
+
+	// served is set once Turns has answered.
+	served bool
+	// metaAt is the metadata file as loadMeta last found it.
+	metaAt os.FileInfo
 }
 
 // Dir is where the archive lives: $RECALL_HOME, else $XDG_DATA_HOME/recall,

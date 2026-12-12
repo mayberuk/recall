@@ -49,21 +49,20 @@ func Dedup(hits []schema.Hit) ([]schema.Hit, int) {
 		}
 		return v
 	}
-	prev := int32(-1)
+	// Runs are counted per turn pointer, not per content id: two adjacent copies
+	// of one turn then take the set path below rather than one long run whose
+	// second copy, restarting its offsets, walks the whole run for every span.
 	for i := range hits {
 		if i > 0 && hits[i].Turn == hits[i-1].Turn {
 			continue
 		}
-		if v := id(i); v != prev {
-			runs[v]++
-			prev = v
-		}
+		runs[id(i)]++
 	}
 
 	kept := make([]schema.Hit, 0, len(hits))
 	var seen map[spanKey]struct{}
 	runStart, cur, ascending := 0, int32(-1), true
-	prev = -1
+	prev := int32(-1)
 	for i, h := range hits {
 		if i == 0 || h.Turn != hits[i-1].Turn {
 			cur = id(i)

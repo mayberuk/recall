@@ -160,6 +160,9 @@ func compare(a, b entry) int {
 }
 
 func (s *Store) loadMeta() (meta, bool) {
+	// Stat before reading: a write landing between the two leaves an older
+	// stamp, so the next metaChanged reloads rather than missing it.
+	s.metaAt, _ = os.Stat(s.MetaPath())
 	data, err := os.ReadFile(s.MetaPath())
 	if err != nil {
 		return meta{}, false
@@ -176,6 +179,16 @@ func (s *Store) loadMeta() (meta, bool) {
 	}
 	s.recordTurnHints(m)
 	return m, true
+}
+
+// metaChanged reports whether the metadata file is no longer the one loadMeta
+// last read. Every write replaces it by rename, so a new file is a new inode.
+func (s *Store) metaChanged() bool {
+	now, err := os.Stat(s.MetaPath())
+	if err != nil || s.metaAt == nil {
+		return true
+	}
+	return !os.SameFile(now, s.metaAt) || now.Size() != s.metaAt.Size() || !now.ModTime().Equal(s.metaAt.ModTime())
 }
 
 func (s *Store) recordTurnHints(m meta) {
@@ -352,20 +365,27 @@ func (f *frames) next() (entry, bool) {
 // else — so a caller without the metadata to hand passes zero. Verify is what
 // holds the recorded count to account.
 func (s *Store) readTier(tier schema.Tier, hint int, dst []entry) ([]entry, bool) {
-	return s.readEntries(s.TierPath(tier), hint, dst)
+	out, ok, _ := s.readEntries(s.TierPath(tier), hint, dst)
+	return out, ok
 }
 
-func (s *Store) readEntries(path string, hint int, dst []entry) ([]entry, bool) {
+// readEntries decodes one tier file. err is a read that failed for a reason
+// other than the file's absence; a file that reads but does not frame is
+// ok=false with no error.
+func (s *Store) readEntries(path string, hint int, dst []entry) ([]entry, bool, error) {
 	if dst == nil {
 		dst = make([]entry, 0, hint)
 	}
 	data, err := readTierFile(path)
 	if err != nil {
-		return dst, os.IsNotExist(err)
+		if os.IsNotExist(err) {
+			return dst, true, nil
+		}
+		return dst, false, err
 	}
 	f, _, ok := openFrames(data)
 	if !ok {
-		return dst, false
+		return dst, false, nil
 	}
 	for !f.done() {
 		dst = append(dst, entry{})
@@ -373,11 +393,11 @@ func (s *Store) readEntries(path string, hint int, dst []entry) ([]entry, bool) 
 		f.turn(&e.Turn)
 		e.Seq = f.num()
 		if f.bad {
-			return dst[:len(dst)-1], false
+			return dst[:len(dst)-1], false, nil
 		}
 		e.Origin = s.agent
 	}
-	return dst, true
+	return dst, true, nil
 }
 
 // decodeBlocks decodes every block at once, each worker taking a contiguous run
@@ -518,7 +538,7 @@ func (s *Store) readTurns(tier schema.Tier, dst []schema.Turn, withSeqs bool) ([
 }
 
 // readTail reads one tier's tail file, or nothing when it has none.
-func (s *Store) readTail(tier schema.Tier) ([]entry, bool) {
+func (s *Store) readTail(tier schema.Tier) ([]entry, bool, error) {
 	return s.readEntries(s.TailPath(tier), 0, nil)
 }
 
@@ -534,7 +554,9 @@ func (s *Store) tierTurns(tier schema.Tier, dst []schema.Turn) ([]schema.Turn, b
 	var tail []entry
 	tailOK := true
 	if s.tailHint(tier) {
-		tail, tailOK = s.readTail(tier)
+		var err error
+		tail, tailOK, err = s.readTail(tier)
+		tailOK = tailOK && err == nil
 	}
 	if len(tail) == 0 {
 		out, _, ok := s.readTurns(tier, dst, false)
@@ -560,6 +582,12 @@ func (s *Store) stampOrigin(turns []schema.Turn, from int) []schema.Turn {
 // The returned turns hold strings that point into the tier files' buffers rather
 // than copies of them; see frames for what that makes those buffers.
 func (s *Store) Turns(want ...schema.Tier) ([]schema.Turn, error) {
+	// A store that has answered before re-reads the metadata, so a tail another
+	// process committed since is not skipped on the strength of an old hint.
+	if s.served && s.metaChanged() {
+		s.loadMeta()
+	}
+	s.served = true
 	sel := want
 	if len(sel) == 0 {
 		sel = tierFiles
@@ -598,8 +626,9 @@ func (s *Store) loadEntries() ([]entry, bool) {
 		var ok bool
 		out, ok = s.readTier(tier, 0, out)
 		clean = clean && ok
-		out, ok = s.readEntries(s.TailPath(tier), 0, out)
-		clean = clean && ok
+		var err error
+		out, ok, err = s.readEntries(s.TailPath(tier), 0, out)
+		clean = clean && ok && err == nil
 	}
 	return out, clean
 }
@@ -669,6 +698,7 @@ func (s *Store) writeMeta(m meta) error {
 	if err := atomicfile.WriteJSON(s.MetaPath(), m); err != nil {
 		return fperr.New(fperr.AtomicWriteFailed, "cannot write the archive metadata: %v", err)
 	}
+	s.metaAt, _ = os.Stat(s.MetaPath())
 	s.recordTurnHints(m)
 	return nil
 }
