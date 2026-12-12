@@ -22,8 +22,11 @@ const reposMagic = "recall-repos-2\n"
 
 // fileID binds a summary to one base file. Every base file is replaced by
 // rename, so a new file is a new inode; size and mtime guard a filesystem that
-// reuses one, and ctime an in-place rewrite that restored the mtime, which no
-// caller can set back.
+// reuses one, and ctime an in-place rewrite that restored the mtime. A write
+// through another process's shared mapping can leave all of them unchanged:
+// the summary relies on the archive's rule that a tier file is never written
+// in place, the rule mapWhole's readers already depend on and `recall doctor`
+// checks by checksum.
 type fileID struct {
 	dev, ino           uint64
 	size, mtime, ctime int64

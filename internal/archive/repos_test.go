@@ -151,11 +151,18 @@ func TestTurnsWhereReadsWholeOnASummaryItCannotTrust(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			data, was, _ := mapIdentified(path)
+			unmap(data)
 			if err := os.WriteFile(path, b, 0o644); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Chtimes(path, time.Now(), info.ModTime()); err != nil {
 				t.Fatal(err)
+			}
+			data, now, _ := mapIdentified(path)
+			unmap(data)
+			if now == was {
+				t.Skip("this filesystem's clock did not advance the ctime across the rewrite")
 			}
 		},
 		"unknown tier": func(t *testing.T, s *Store) {
@@ -254,7 +261,7 @@ func TestTurnsWhereReportsDamageInASkippedBlockWhenAllReadsIt(t *testing.T) {
 	keep := func(r string) bool { return r == reposIn(all)[0] }
 
 	path := s.TierPath(schema.TierConversation)
-	data, id, ok := mapIdentified(path)
+	data, _, ok := mapIdentified(path)
 	if !ok {
 		t.Skip("tier files are not mapped on this platform")
 	}
@@ -272,9 +279,8 @@ func TestTurnsWhereReportsDamageInASkippedBlockWhenAllReadsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Overwriting a block's first varint with continuation bytes leaves the
-	// block undecodable. Any write changes the file's ctime, so the summary is
-	// re-stamped with the new identity: this is damage the summary cannot see,
-	// such as a bad sector, not a rewrite it would catch.
+	// block undecodable. The summary is stamped with whatever identity the file
+	// has now, so this is damage the summary cannot see, such as a bad sector.
 	if _, err := f.WriteAt([]byte{0xff, 0xff, 0xff, 0xff}, int64(marks[victim].off)); err != nil {
 		t.Fatal(err)
 	}
@@ -283,9 +289,6 @@ func TestTurnsWhereReportsDamageInASkippedBlockWhenAllReadsIt(t *testing.T) {
 	}
 	data2, id2, _ := mapIdentified(path)
 	unmap(data2)
-	if id2 == id {
-		t.Fatal("an in-place write left the file's identity unchanged")
-	}
 	sm.id = id2
 	if err := os.WriteFile(s.reposPath(schema.TierConversation), sm.encode(), 0o644); err != nil {
 		t.Fatal(err)
