@@ -12,7 +12,7 @@ import (
 	"github.com/mayberuk/recall/internal/fperr"
 )
 
-const keysMagic = "recall-keys-1\n"
+const keysMagic = "recall-keys-2\n"
 
 // digest names a key by the first 16 bytes of its SHA-256. At 128 bits the chance
 // that any of a few million keys collides with another is below 1e-25, which is
@@ -34,6 +34,7 @@ func digestBytes(b []byte) digest {
 func recordDigest(e entry) digest {
 	var stack [128]byte
 	key := append(append(append(stack[:0], e.Session...), 0), e.UUID...)
+	key = append(append(key, 0), fileFor(e.Tier)...)
 	sum := sha256.Sum256(key)
 	return digest(sum[:16])
 }
@@ -43,7 +44,10 @@ func recordDigest(e entry) digest {
 // sessions. Decoding the base to learn this costs a read of every tier, which
 // at 5 GB is the cost the tail exists to avoid.
 type keyIndex struct {
-	// records are the dedup keys of every base turn that has a uuid.
+	// records are the held keys of every base turn that has a uuid. They name
+	// the tier file as well as the record: one record's turns land in several
+	// files, each replaced by its own rename, so a crash between two renames
+	// leaves the record in one file and not the next.
 	records []digest
 
 	// frames are the framed bytes of every base turn without one. Such a turn has

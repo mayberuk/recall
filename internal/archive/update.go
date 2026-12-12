@@ -209,6 +209,11 @@ func (s *Store) Update() (Result, error) {
 		var ok bool
 		st, ok = s.loadHeld(prev, res.Rebuilt)
 		if !ok {
+			// An index read from disk carries no content range, and a rebuild
+			// takes the range from the index.
+			if !st.scanned {
+				st, _ = s.loadHeld(prev, true)
+			}
 			// A partial load means the marks describe turns the archive may not
 			// hold, so every mark is re-derived from zero.
 			res.Rebuilt = true
@@ -277,7 +282,7 @@ func (s *Store) Update() (Result, error) {
 type held struct {
 	keys     keyIndex
 	tails    map[schema.Tier][]entry
-	tailKeys map[string]bool
+	tailKeys map[digest]bool
 
 	// dirty marks a tail that must be rewritten whether or not this run adds to
 	// it: one the metadata does not describe, or one holding turns the base
@@ -289,9 +294,10 @@ type held struct {
 	scanned bool
 }
 
-// holds reports whether a record key is already archived.
-func (h *held) holds(key string) bool {
-	return h.tailKeys[key] || h.keys.holdsRecord(digestString(key))
+// holds reports whether e's record is already archived in e's tier file.
+func (h *held) holds(e entry) bool {
+	d := recordDigest(e)
+	return h.tailKeys[d] || h.keys.holdsRecord(d)
 }
 
 // loadHeld reads the tails and the key index. Every tail file that frames is
@@ -299,7 +305,7 @@ func (h *held) holds(key string) bool {
 // ones the base already has are dropped here by digest. A rebuild rescans the
 // base rather than trust an index the metadata did not vouch for.
 func (s *Store) loadHeld(m meta, rebuild bool) (held, bool) {
-	h := held{tails: map[schema.Tier][]entry{}, tailKeys: map[string]bool{}, dirty: map[schema.Tier]bool{}}
+	h := held{tails: map[schema.Tier][]entry{}, tailKeys: map[digest]bool{}, dirty: map[schema.Tier]bool{}}
 	clean := true
 	if k, ok := s.loadKeys(m); ok && !rebuild {
 		h.keys = k
@@ -342,7 +348,7 @@ func (s *Store) loadHeld(m meta, rebuild bool) (held, bool) {
 		h.tails[tier] = kept
 		for _, e := range kept {
 			if e.UUID != "" {
-				h.tailKeys[dedupKey(e)] = true
+				h.tailKeys[recordDigest(e)] = true
 			}
 		}
 	}
@@ -387,6 +393,19 @@ func (s *Store) archiveIntact(m meta) bool {
 			continue
 		}
 		if fi.Size() != want {
+			return false
+		}
+	}
+	// A tail the metadata does not name is a fold's leftover, which loadHeld
+	// clears; one it names but cannot find holds turns the cursor has already
+	// passed, which only a re-read from zero recovers.
+	for _, tier := range tierFiles {
+		want := m.Tails[string(tier)].Bytes
+		if want == 0 {
+			continue
+		}
+		fi, err := os.Stat(s.TailPath(tier))
+		if err != nil || fi.Size() != want {
 			return false
 		}
 	}
@@ -652,33 +671,28 @@ func dedupKey(e entry) string { return e.Session + "\x00" + e.UUID }
 // held for that session: 9,473 uuids appear in more than one file because
 // resumed sessions carry prior records forward. A record's turns are contiguous
 // and numbered from zero, so Seq == 0 is where one record's turns begin, and a
-// record is kept or skipped whole — otherwise a record yielding a conversation
-// turn and an invocation turn would lose the second.
-// seen is the records met in this run and archived reports the ones already
-// held, which is what makes the collapsed count mean the same thing on a cold
-// build and on a forced re-read: only a second sighting inside one run is a
-// duplicate copy; meeting an already-archived record again is the same copy,
-// not another one.
-func merge(dst, src []entry, seen map[string]bool, archived func(key string) bool, touched map[schema.Tier]bool) (out []entry, added, collapsed int) {
+// second sighting inside one run skips the record whole — otherwise a record
+// yielding a conversation turn and an invocation turn would lose the second.
+// archived is asked per turn, because each tier file is replaced by its own
+// rename and a crash between two can leave a record in one file only.
+// seen is the records met in this run, which is what makes the collapsed count
+// mean the same thing on a cold build and on a forced re-read: meeting an
+// already-archived record again is the same copy, not another one.
+func merge(dst, src []entry, seen map[string]bool, archived func(e entry) bool, touched map[schema.Tier]bool) (out []entry, added, collapsed int) {
 	skip := false
 	for _, e := range src {
 		if e.Seq == 0 {
 			skip = false
 			if e.UUID != "" {
 				key := dedupKey(e)
-				switch {
-				case seen[key]:
+				if seen[key] {
 					collapsed++
 					skip = true
-				case archived(key):
-					skip = true
-					seen[key] = true
-				default:
-					seen[key] = true
 				}
+				seen[key] = true
 			}
 		}
-		if skip {
+		if skip || (e.UUID != "" && archived(e)) {
 			continue
 		}
 		dst = append(dst, e)
