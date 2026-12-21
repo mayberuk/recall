@@ -1061,7 +1061,7 @@ func TestRecapFooterClaimsCoverageOnlyAfterTheModelAnswered(t *testing.T) {
 	if strings.Contains(out, "the model saw") {
 		t.Errorf("the footer says the model saw turns, but it never ran:\n%s", out)
 	}
-	if !strings.Contains(out, "no turns were read by a model") {
+	if !strings.Contains(out, "the command never started, so no turns were sent") {
 		t.Errorf("the footer does not say nothing was read:\n%s", out)
 	}
 
@@ -1102,5 +1102,181 @@ func TestRecapShowsAnUnknownCostAsUnknownNotAsFree(t *testing.T) {
 	out, err = callRecap(t, fixtures.SessNeedle, "--model-cmd", free.path)
 	if err != nil || !strings.Contains(out, "· $0.0000") {
 		t.Errorf("a reported price of zero must still print as $0.0000 (err %v):\n%s", err, out)
+	}
+}
+
+func TestRecapExcludesEveryCallerIDItFindsNotJustTheFirst(t *testing.T) {
+	c := recapHarness(t)
+	t.Chdir(c.ScratchPath(fixtures.ScratchNormal))
+	newest := "bbbbbbbb-1111-4222-8333-444444444444"
+	older := "cccccccc-1111-4222-8333-444444444444"
+	addSession(t, c, older, "2030-01-01T09:00:00Z", 4, 20)
+	addSession(t, c, newest, "2030-06-01T09:00:00Z", 4, 20)
+	model := newFakeModel(t, "About: x\n", 0)
+
+	// A Codex process started from a Claude Code one inherits both ids; the
+	// session it is running is the Codex thread.
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "eeeeeeee-1111-4222-8333-444444444444")
+	t.Setenv("CODEX_THREAD_ID", newest)
+	out, err := callRecap(t, "--model-cmd", model.path)
+	if err != nil {
+		t.Fatalf("recap: %v", err)
+	}
+	if !strings.HasPrefix(out, older) {
+		t.Errorf("recapped the Codex thread that is running the command:\n%s", out)
+	}
+}
+
+func TestRecapFailureDoesNotClaimNoModelReadTheTurnsWhenTheCommandRan(t *testing.T) {
+	c := recapHarness(t)
+	t.Chdir(c.ScratchPath(fixtures.ScratchNormal))
+	reads := scriptModel(t, "exit 3\n") // scriptModel drains stdin first: the turns were delivered
+
+	out, err := callRecap(t, fixtures.SessNeedle, "--model-cmd", reads)
+	if err == nil {
+		t.Fatal("a failing model succeeded")
+	}
+	if strings.Contains(out, "the command never started, so no turns were sent") {
+		t.Errorf("the footer assures that nothing was read, but the command read its stdin before failing:\n%s", out)
+	}
+	if !strings.Contains(out, "whether it received the 5 selected turns is unknown") {
+		t.Errorf("the footer does not say delivery is unknown:\n%s", out)
+	}
+	read := decodeJSON(t, mustJSON(t, fixtures.SessNeedle, "--model-cmd", reads))["read"].(map[string]any)
+	if read["delivery"] != "unknown" || read["turns_selected"] != float64(5) {
+		t.Errorf("read = %v, want delivery unknown and 5 turns selected", read)
+	}
+
+	out, err = callRecap(t, fixtures.SessNeedle, "--model-cmd", filepath.Join(t.TempDir(), "no-such-cli"))
+	if err == nil || !strings.Contains(out, "the command never started, so no turns were sent") {
+		t.Errorf("a command that never started must say nothing was sent (err %v):\n%s", err, out)
+	}
+	read = decodeJSON(t, mustJSON(t, fixtures.SessNeedle, "--model-cmd", filepath.Join(t.TempDir(), "no-such-cli")))["read"].(map[string]any)
+	if read["delivery"] != "not_started" {
+		t.Errorf("delivery = %v, want not_started", read["delivery"])
+	}
+
+	ok := newFakeModel(t, "About: x\n", 0)
+	read = decodeJSON(t, mustJSON(t, fixtures.SessNeedle, "--model-cmd", ok.path))["read"].(map[string]any)
+	if read["delivery"] != "answered" || read["turns_selected"] != float64(5) {
+		t.Errorf("read = %v, want delivery answered", read)
+	}
+}
+
+// mustJSON runs recap --json, ignoring the exit a failing model sets: the
+// document is what the caller reads either way.
+func mustJSON(t *testing.T, args ...string) string {
+	t.Helper()
+	out, _ := callRecap(t, append(args, "--json")...)
+	return out
+}
+
+func TestRecapOrdersTurnsByInstantBeforeReadingTheNewestFacts(t *testing.T) {
+	c := recapHarness(t)
+	t.Chdir(c.ScratchPath(fixtures.ScratchNormal))
+	other := t.TempDir()
+	id := "ffffffff-1111-4222-8333-444444444444"
+	rec := func(n int, ts, cwd, text string) string {
+		b, _ := json.Marshal(map[string]any{
+			"type": "user", "promptSource": "typed", "uuid": fmt.Sprintf("%08x-0000-4000-8000-%012x", n, n),
+			"timestamp": ts, "cwd": cwd, "sessionId": id, "gitBranch": "main", "isSidechain": false,
+			"message": map[string]any{"role": "user", "content": text},
+		})
+		return string(b) + "\n"
+	}
+	// 10:00+05:00 is 05:00Z, earlier than 07:00Z, though it sorts after it as text.
+	body := rec(1, "2026-08-01T10:00:00+05:00", c.ScratchPath(fixtures.ScratchNormal), "REQUEST-IN-A") +
+		rec(2, "2026-08-01T07:00:00Z", other, "REQUEST-IN-B")
+	if err := os.WriteFile(filepath.Join(c.Root, "-scratch-normal", id+".jsonl"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	model := newFakeModel(t, "About: x\n", 0)
+
+	got := decodeJSON(t, mustJSON(t, id, "--model-cmd", model.path))
+	facts := got["facts"].(map[string]any)
+	if facts["checkout"] != other {
+		t.Errorf("checkout = %v, want %s: the newest request (07:00Z) was made there", facts["checkout"], other)
+	}
+	stdin := model.stdin(t)
+	if strings.Index(stdin, "REQUEST-IN-A") > strings.Index(stdin, "REQUEST-IN-B") {
+		t.Errorf("the transcript lists the 07:00Z request before the 05:00Z one:\n%s", stdin[strings.LastIndex(stdin, "<transcript>"):])
+	}
+	if !strings.Contains(stdin, "The user's last turn is turn 2.") || !strings.Contains(stdin[strings.Index(stdin, "[turn 2"):], "REQUEST-IN-B") {
+		t.Errorf("turn 2 is not the newest request")
+	}
+}
+
+func TestRecapNeverEchoesAnUnvalidatedProgramName(t *testing.T) {
+	c := recapHarness(t)
+	t.Chdir(c.ScratchPath(fixtures.ScratchNormal))
+
+	for _, cmd := range []string{
+		"API_KEY=sk-SECRET " + scriptModel(t, "echo hi\n"),
+		"A=1 B=sk-SECRET model",
+	} {
+		out, err := callRecap(t, fixtures.SessNeedle, "--model-cmd", cmd)
+		if err == nil || codeOf(t, err) != fperr.ArgError {
+			t.Errorf("%q: err = %v, want an arg_error", cmd, err)
+		}
+		if strings.Contains(out, "sk-SECRET") || (err != nil && strings.Contains(err.Error(), "sk-SECRET")) {
+			t.Errorf("%q: an environment assignment's value was echoed:\n%s%v", cmd, out, err)
+		}
+	}
+
+	out, err := callRecap(t, fixtures.SessNeedle, "--model-cmd", "sk-SECRET-no-such-program --flag")
+	if err == nil || codeOf(t, err) != fperr.ToolMissing {
+		t.Fatalf("err = %v, want tool_missing", err)
+	}
+	if strings.Contains(out, "sk-SECRET") || strings.Contains(err.Error(), "sk-SECRET") {
+		t.Errorf("a program name that was never found was echoed:\n%s%v", out, err)
+	}
+}
+
+func TestPickTurnsKeepsTheNewestReplyWhenTwoLongRequestsFillTheBudget(t *testing.T) {
+	d := []schema.Turn{
+		{Author: schema.AuthorHuman, Text: strings.Repeat("a", 4000)},
+		{Author: schema.AuthorAssistant, Text: "THE-LAST-REPLY"},
+		{Author: schema.AuthorHuman, Text: strings.Repeat("b", 4000)},
+	}
+	picked, _ := pickTurns(d, 500*BytesPerToken)
+	var reply bool
+	for _, p := range picked {
+		reply = reply || p.text == "THE-LAST-REPLY"
+	}
+	if !reply {
+		t.Errorf("the newest assistant turn was dropped; picked turns %v", func() (ns []int) {
+			for _, p := range picked {
+				ns = append(ns, p.n)
+			}
+			return
+		}())
+	}
+	if got := transcriptBytes(picked); got > 500*BytesPerToken {
+		t.Errorf("sent %d bytes under a %d-byte budget", got, 500*BytesPerToken)
+	}
+}
+
+func TestNewestSessionSkipsASessionWhoseOnlyTurnIsHarnessContext(t *testing.T) {
+	h := schema.AuthorHuman
+	turns := []schema.Turn{
+		{Session: "real", Author: h, TS: "2026-01-01T00:00:00Z", Text: "fix the retry bug"},
+		{Session: "wrapper", Author: h, TS: "2026-02-01T00:00:00Z", Text: "<environment_context>\n  <cwd>/x</cwd>\n</environment_context>"},
+		{Session: "agents", Author: h, TS: "2026-03-01T00:00:00Z", Text: "# AGENTS.md instructions for /x"},
+	}
+	if got := newestSession(turns, ""); got != "real" {
+		t.Errorf("newest = %q, want real: the newer sessions hold no conversation", got)
+	}
+}
+
+func TestParseModelOutputTakesAPriceOnlyFromANumber(t *testing.T) {
+	for _, price := range []string{`null`, `"0.01"`, `true`} {
+		ans, err := parseModelOutput([]byte(`{"result":"About: x","total_cost_usd":` + price + `}`))
+		if err != nil || ans.cost != nil {
+			t.Errorf("total_cost_usd %s: cost = %v, err = %v; want no price", price, ans.cost, err)
+		}
+	}
+	ans, err := parseModelOutput([]byte(`{"result":"About: x","total_cost_usd":0}`))
+	if err != nil || ans.cost == nil || *ans.cost != 0 {
+		t.Errorf("a numeric zero price must be kept as a price: %v, %v", ans.cost, err)
 	}
 }

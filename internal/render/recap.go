@@ -41,11 +41,22 @@ type RecapFacts struct {
 	GitNote   string `json:"git_note,omitempty"`
 }
 
+// The values of RecapRead.Delivery.
+const (
+	DeliveryAnswered   = "answered"
+	DeliveryNotStarted = "not_started"
+	DeliveryUnknown    = "unknown"
+)
+
 // RecapRead says how much of the session the model was shown.
 type RecapRead struct {
-	TurnsSent    int `json:"turns_sent"`
-	TurnsTotal   int `json:"turns_total"`
-	TurnsSkipped int `json:"turns_skipped"`
+	// TurnsSelected is how many turns were chosen to send. Delivery says whether
+	// they reached a model: a command that started and then failed may have read
+	// them first.
+	TurnsSelected int    `json:"turns_selected"`
+	Delivery      string `json:"delivery"`
+	TurnsTotal    int    `json:"turns_total"`
+	TurnsSkipped  int    `json:"turns_skipped"`
 
 	// Shortened is how many sent turns were cut to a per-turn cap.
 	Shortened int `json:"turns_shortened,omitempty"`

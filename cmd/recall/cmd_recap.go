@@ -131,22 +131,22 @@ func recap(args []string, out io.Writer) error {
 		if id, err = resolveSession(c.turns, words[0]); err != nil {
 			return err
 		}
-		turns = sessionTurns(c.turns, id)
+		turns = recapTurns(c.turns, id)
 	} else {
 		scope := scopeOf(&searchFlags{SearchFlags: SearchFlags{All: cmd.all, Repo: cmd.repo}})
 		if c, err = openCorpus(cmd.noUpdate, tiers, &scope); err != nil {
 			return err
 		}
-		self := recapCaller(cmd.includeSelf)
-		pick = recapPickNote(scope, cmd.includeSelf, self)
-		if id = newestSession(inScope(c.turns, scope), self); id == "" {
+		selves := recapCallers(cmd.includeSelf)
+		pick = recapPickNote(scope, cmd.includeSelf, selves)
+		if id = newestSession(inScope(c.turns, scope), selves...); id == "" {
 			return fperr.New(fperr.NotFound, "no session to recap %s — name one, or --all reaches the machine", scopeWords(scope))
 		}
 		all := c.everyTurn()
 		if c.loadErr != nil {
 			return c.loadErr
 		}
-		turns = sessionTurns(all, id)
+		turns = recapTurns(all, id)
 	}
 	if len(turns) == 0 {
 		return fperr.New(fperr.NotFound, "session %s has no conversation turns to recap", id)
@@ -163,21 +163,35 @@ func recap(args []string, out io.Writer) error {
 		Session: id,
 		Facts:   facts,
 		Read: render.RecapRead{
-			TurnsSent:    len(picked),
-			TurnsTotal:   len(dialogue),
-			TurnsSkipped: skipped,
-			Shortened:    countShortened(picked),
-			Bytes:        transcriptBytes(picked),
-			BudgetTokens: cmd.budget,
-			NotRead:      notRead,
-			Unwrapped:    unwrapped,
+			TurnsSelected: len(picked),
+			TurnsTotal:    len(dialogue),
+			TurnsSkipped:  skipped,
+			Shortened:     countShortened(picked),
+			Bytes:         transcriptBytes(picked),
+			BudgetTokens:  cmd.budget,
+			NotRead:       notRead,
+			Unwrapped:     unwrapped,
 		},
-		Model: render.RecapModel{Command: modelCommandLabel(argv, usingDefault)},
 	}
 
+	path, lookErr := exec.LookPath(argv[0])
+	// A program name that was not found is not shown: it is whatever the user
+	// typed first, and may be a secret that was never a program.
+	view.Model.Command = "a command that was not found"
+	if lookErr == nil || usingDefault {
+		view.Model.Command = modelCommandLabel(argv, usingDefault)
+	}
 	started := time.Now()
-	answer, modelErr := runModel(argv, prompt, cmd.timeout, usingDefault)
+	answer, ran, modelErr := runModel(path, lookErr, argv, prompt, cmd.timeout, usingDefault)
 	view.Model.ElapsedMS = time.Since(started).Milliseconds()
+	switch {
+	case modelErr == nil:
+		view.Read.Delivery = render.DeliveryAnswered
+	case ran:
+		view.Read.Delivery = render.DeliveryUnknown
+	default:
+		view.Read.Delivery = render.DeliveryNotStarted
+	}
 	if modelErr == nil {
 		view.Narrative = answer.text
 		view.StatusWords = statusWords(answer.text)
@@ -225,26 +239,30 @@ func scopeWords(sc render.Scope) string {
 // that search a Claude Code store; a recap may name a Codex session.
 var recapCallerEnv = []string{"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID"}
 
-func recapCaller(include bool) string {
+// recapCallers is every session id the caller's environment names. A Codex
+// process started from a Claude Code one inherits both, and the one it runs is
+// the Codex thread, so a single id is not enough to leave the caller out.
+func recapCallers(include bool) []string {
 	if include {
-		return ""
+		return nil
 	}
+	var ids []string
 	for _, k := range recapCallerEnv {
-		if v := os.Getenv(k); v != "" {
-			return v
+		if v := os.Getenv(k); v != "" && !slices.Contains(ids, v) {
+			ids = append(ids, v)
 		}
 	}
-	return ""
+	return ids
 }
 
 // recapPickNote is the footer's account of how a session was chosen with none
 // named. It claims an exclusion only when a caller id was found to exclude.
-func recapPickNote(sc render.Scope, include bool, self string) string {
+func recapPickNote(sc render.Scope, include bool, selves []string) string {
 	base := "session chosen as the newest " + scopeWords(sc)
 	switch {
 	case include:
 		return base + ", including the calling session (--include-self)"
-	case self != "":
+	case len(selves) > 0:
 		return base + " other than the calling session"
 	}
 	return base + "; the calling session could not be detected (none of " + strings.Join(recapCallerEnv, ", ") +
@@ -264,18 +282,41 @@ func instant(ts string) (time.Time, bool) {
 	return at, err == nil
 }
 
+// isDialogue is a turn recapFacts counts as conversation: the user's own words
+// or the main agent's, not a subagent's, a system record or a context block the
+// harness recorded as the user's.
+func isDialogue(t schema.Turn) bool {
+	switch {
+	case isSubagent(t):
+		return false
+	case t.Author == schema.AuthorHuman:
+		return !isContextWrapper(t.Text)
+	}
+	return t.Author == schema.AuthorAssistant
+}
+
+// recapTurns is a session's turns in the order they happened. sessionTurns
+// orders by timestamp text, which is the order of time only while every record
+// shares a zone; the newest request decides the facts, so the order is by
+// instant here. A timestamp that does not parse sorts first.
+func recapTurns(turns []schema.Turn, id string) []schema.Turn {
+	out := sessionTurns(turns, id)
+	slices.SortStableFunc(out, func(a, b schema.Turn) int {
+		x, _ := instant(a.TS)
+		y, _ := instant(b.TS)
+		return x.Compare(y)
+	})
+	return out
+}
+
 // newestSession is the session whose main thread spoke last, other than the
-// caller's own: recapping the session that asked would answer "where are we"
-// with itself. A session made only of subagent or system records has no
-// conversation to recap and is passed over.
-func newestSession(turns []schema.Turn, self string) string {
+// callers' own: recapping the session that asked would answer "where are we"
+// with itself. A session with no conversation turn is passed over.
+func newestSession(turns []schema.Turn, selves ...string) string {
 	latest := map[string]time.Time{}
 	for i := range turns {
 		t := &turns[i]
-		if t.Session == "" || (self != "" && t.Session == self) || isSubagent(*t) {
-			continue
-		}
-		if t.Author != schema.AuthorHuman && t.Author != schema.AuthorAssistant {
+		if t.Session == "" || slices.Contains(selves, t.Session) || !isDialogue(*t) {
 			continue
 		}
 		if at, ok := instant(t.TS); ok && at.After(latest[t.Session]) {
@@ -457,7 +498,8 @@ const recapMinTurnChars = 120
 // pickTurns sends, within budget bytes, the turns a recap cannot do without
 // and then as many of the newest turns as fit. The required ones are the first
 // request, which says what the session was for, the user's newest request,
-// which is what it is doing, and the newest turn, which is where it ended up.
+// which is what it is doing, the agent's newest reply, and the newest turn,
+// which is where it ended up.
 // They are cut to fit the budget rather than allowed past it, the shortest
 // keeping all it has. skipped is how many dialogue turns were left out.
 func pickTurns(dialogue []schema.Turn, budget int) (picked []pickedTurn, skipped int) {
@@ -467,13 +509,16 @@ func pickTurns(dialogue []schema.Turn, budget int) (picked []pickedTurn, skipped
 	newest := len(dialogue) - 1
 	edge := map[int]bool{}
 	seen := map[schema.Author]bool{}
-	lastHuman := -1
+	lastHuman, lastReply := -1, -1
 	for i := newest; i >= 0; i-- {
 		if a := dialogue[i].Author; !seen[a] {
 			seen[a], edge[i] = true, true
 		}
 		if lastHuman < 0 && dialogue[i].Author == schema.AuthorHuman {
 			lastHuman = i
+		}
+		if lastReply < 0 && dialogue[i].Author == schema.AuthorAssistant {
+			lastReply = i
 		}
 	}
 	firstHuman := slices.IndexFunc(dialogue, func(t schema.Turn) bool {
@@ -494,7 +539,7 @@ func pickTurns(dialogue []schema.Turn, budget int) (picked []pickedTurn, skipped
 	want := func(i int) int { return min(len(dialogue[i].Text), capOf(i)) }
 
 	var required []int
-	for _, i := range []int{firstHuman, lastHuman, newest} {
+	for _, i := range []int{firstHuman, lastHuman, lastReply, newest} {
 		if i >= 0 && !slices.Contains(required, i) {
 			required = append(required, i)
 		}
@@ -659,6 +704,8 @@ func recapPrompt(picked []pickedTurn, total, skipped int) string {
 	return b.String()
 }
 
+var envAssignmentRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+
 // recapArgv resolves the model command: the flag, else the environment, else
 // the default. It is split here and run without a shell, so a transcript can
 // never reach one.
@@ -676,6 +723,10 @@ func recapArgv(flagVal, envVal string) ([]string, error) {
 	}
 	if len(argv) == 0 {
 		return nil, fperr.New(fperr.ArgError, "the model command is empty")
+	}
+	if envAssignmentRE.MatchString(argv[0]) {
+		return nil, fperr.New(fperr.ArgError,
+			"the model command starts with an environment assignment (NAME=value); it is run without a shell, so set the variable before running recall instead")
 	}
 	return argv, nil
 }
@@ -764,15 +815,19 @@ type modelAnswer struct {
 	in, out  int
 }
 
-// runModel executes the command with the prompt on stdin. isolate runs the
-// default command from the temp dir so a project's CLAUDE.md is not loaded
-// into every recap; an override keeps the caller's directory, because its path
-// may be relative.
-func runModel(argv []string, prompt string, timeout time.Duration, isolate bool) (modelAnswer, *fperr.Error) {
-	path, err := exec.LookPath(argv[0])
-	if err != nil {
-		return modelAnswer{}, fperr.New(fperr.ToolMissing,
-			"%s is not on PATH — install it, or name another model command with --model-cmd or $%s", argv[0], RecapEnv)
+// runModel executes the command at path with the prompt on stdin. ran is true
+// once the command has started: from then on it may have read the prompt and
+// sent it on, whatever it does next. isolate runs the default command from the
+// temp dir so a project's CLAUDE.md is not loaded into every recap; an override
+// keeps the caller's directory, because its path may be relative.
+func runModel(path string, lookErr error, argv []string, prompt string, timeout time.Duration, isolate bool) (ans modelAnswer, ran bool, ferr *fperr.Error) {
+	if lookErr != nil {
+		if isolate {
+			return modelAnswer{}, false, fperr.New(fperr.ToolMissing,
+				"%s is not on PATH — install it, or name another model command with --model-cmd or $%s", argv[0], RecapEnv)
+		}
+		return modelAnswer{}, false, fperr.New(fperr.ToolMissing,
+			"the model command is not on PATH — check --model-cmd or $%s", RecapEnv)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -784,21 +839,24 @@ func runModel(argv []string, prompt string, timeout time.Duration, isolate bool)
 	if isolate {
 		cmd.Dir = os.TempDir()
 	}
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Start(); err != nil {
+		return modelAnswer{}, false, fperr.New(fperr.ModelFailed, "%s could not be started", argv[0])
+	}
+	if err := cmd.Wait(); err != nil {
 		if ctx.Err() != nil {
-			return modelAnswer{}, fperr.New(fperr.ModelFailed, "%s did not answer within %s (--timeout)", argv[0], timeout)
+			return modelAnswer{}, true, fperr.New(fperr.ModelFailed, "%s did not answer within %s (--timeout)", argv[0], timeout)
 		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() >= 0 {
-			return modelAnswer{}, fperr.New(fperr.ModelFailed, "%s exited with status %d", argv[0], exit.ExitCode())
+			return modelAnswer{}, true, fperr.New(fperr.ModelFailed, "%s exited with status %d", argv[0], exit.ExitCode())
 		}
-		return modelAnswer{}, fperr.New(fperr.ModelFailed, "%s could not be run to completion", argv[0])
+		return modelAnswer{}, true, fperr.New(fperr.ModelFailed, "%s could not be run to completion", argv[0])
 	}
 	ans, perr := parseModelOutput(stdout.Bytes())
 	if perr != nil {
-		return modelAnswer{}, fperr.New(fperr.ModelFailed, "%s: %v", argv[0], perr)
+		return modelAnswer{}, true, fperr.New(fperr.ModelFailed, "%s: %v", argv[0], perr)
 	}
-	return ans, nil
+	return ans, true, nil
 }
 
 // parseModelOutput accepts either shape a model command can print: plain text,
@@ -815,7 +873,7 @@ func parseModelOutput(b []byte) (modelAnswer, error) {
 		}
 		if res := r.Get("result"); res.Type == gjson.String {
 			ans := modelAnswer{text: strings.TrimSpace(res.String())}
-			if cost := r.Get("total_cost_usd"); cost.Exists() {
+			if cost := r.Get("total_cost_usd"); cost.Type == gjson.Number {
 				c := cost.Float()
 				ans.reported, ans.cost = true, &c
 			}
@@ -845,7 +903,7 @@ func recapCoverage(c *corpus, v render.Recap, pick string) render.Coverage {
 		Sessions:         1,
 		SessionsSearched: 1,
 		Turns:            v.Facts.Turns,
-		TurnsSearched:    v.Read.TurnsSent,
+		TurnsSearched:    v.Read.TurnsSelected,
 		Searched:         []schema.Tier{schema.TierConversation},
 		Unsearched:       []schema.Tier{schema.TierInvocation, schema.TierResult},
 		LiveFrom:         c.coverage.LiveFrom,
@@ -859,19 +917,21 @@ func recapCoverage(c *corpus, v render.Recap, pick string) render.Coverage {
 		RefreshedAgo:     c.refreshedAgo,
 	}
 	r := v.Read
-	failed := v.NarrativeError != ""
-	if failed {
+	switch r.Delivery {
+	case render.DeliveryNotStarted:
 		cov.TurnsSearched = 0
-	}
-	switch {
-	case failed:
-		cov.Notes = append(cov.Notes, fmt.Sprintf("no turns were read by a model: the call failed, and %d of %d turns had been picked to send", r.TurnsSent, r.TurnsTotal))
-	case r.TurnsSkipped > 0:
-		cov.Limits = append(cov.Limits, render.Limit{Flag: "--input-budget", What: "turns", Shown: r.TurnsSent, Total: r.TurnsTotal})
+		cov.Notes = append(cov.Notes, fmt.Sprintf("the command never started, so no turns were sent; %d of %d had been selected", r.TurnsSelected, r.TurnsTotal))
+	case render.DeliveryUnknown:
+		cov.TurnsSearched = 0
+		cov.Notes = append(cov.Notes, fmt.Sprintf("the call failed after the command started, so whether it received the %d selected turns is unknown", r.TurnsSelected))
+	case render.DeliveryAnswered:
+		if r.TurnsSkipped == 0 {
+			cov.Notes = append(cov.Notes, fmt.Sprintf("the model saw all %d turns", r.TurnsTotal))
+			break
+		}
+		cov.Limits = append(cov.Limits, render.Limit{Flag: "--input-budget", What: "turns", Shown: r.TurnsSelected, Total: r.TurnsTotal})
 		cov.Notes = append(cov.Notes, fmt.Sprintf("the model saw %d of %d turns: the first request, the user's newest request and the newest turns; %d in between were skipped",
-			r.TurnsSent, r.TurnsTotal, r.TurnsSkipped))
-	default:
-		cov.Notes = append(cov.Notes, fmt.Sprintf("the model saw all %d turns", r.TurnsTotal))
+			r.TurnsSelected, r.TurnsTotal, r.TurnsSkipped))
 	}
 	if r.Shortened > 0 {
 		cov.Notes = append(cov.Notes, fmt.Sprintf("%d long turns were cut to their start and end", r.Shortened))

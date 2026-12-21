@@ -16,7 +16,7 @@ func sampleRecap() Recap {
 			Turns: 5, HumanTurns: 3, AssistantTurns: 2, GitStatus: "## fix-retry\n M a.go\n",
 		},
 		Narrative: "About: retries.",
-		Read:      RecapRead{TurnsSent: 5, TurnsTotal: 5},
+		Read:      RecapRead{TurnsSelected: 5, TurnsTotal: 5},
 		Model:     RecapModel{Command: "claude -p"},
 	}
 }
