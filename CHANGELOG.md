@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **`recall recap [session]`: where a session stands, without asking the session.** The first part
+  is read directly: agent, checkout and branch, first and last activity, turn counts, and the
+  checkout's current `git status --short --branch` when the directory still exists. The second is a
+  narrative a small model writes from the session's first request and its newest turns that fit
+  `--input-budget`: what it is about, what was decided, what is open, the last request and the last
+  reply. The prompt forbids status claims and the model is not shown the checkout's state, so the
+  facts are the only state in the output; if the narrative uses a status word anyway, the footer lists it. The footer names how many turns the model saw and how many
+  it skipped, the command used, and the cost and tokens the command reported. With no session it
+  takes the newest in the repo other than the caller's own (`--all`, `--repo`, `--include-self`).
+  The model is an external command, `claude -p --model haiku --effort medium` by default, with the
+  prompt on stdin; `--model-cmd` or `RECALL_RECAP_CMD` replaces it. If the command is missing or
+  fails the facts still print with the reason, and the exit is `6` or `7` (new error code
+  `model_failed`). No new dependency, no cache, and not an MCP tool.
+
 ## [1.4.0] - 2026-12-12
 
 ### Changed

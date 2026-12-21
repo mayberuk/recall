@@ -116,6 +116,7 @@ Paste this to any agent with shell access:
 | What did we conclude, and why? | `recall turns <query>` · `recall show <session>` |
 | When did this first come up? | `recall when <query>` |
 | Have I hit this before, anywhere? | `recall find <query> --all` |
+| Where did that session leave off? | `recall recap [session]` (a small model writes the narrative) |
 | Is the archive healthy? | `recall doctor` |
 | Which command do I want? | `recall guide` |
 

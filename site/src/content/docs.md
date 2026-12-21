@@ -39,6 +39,7 @@ them are what you came back for.
 | what did we conclude | `recall turns <query>` |
 | what was said around it | `recall show <session> [query]` |
 | when did this come up | `recall when <query>` |
+| where did that session leave off | `recall recap [session]` |
 | reopen that session in its own agent | `recall resume <session>` |
 | have I hit this before, anywhere | `recall find <query> --all` |
 | is the archive sound | `recall doctor` |
@@ -97,6 +98,37 @@ it best".
 recall when flipper
 recall when "retry budget" --all
 ```
+
+### `recall recap`
+
+Where a session stands, without asking the session. Run from any terminal, it prints two parts. The
+first is read directly and never written by a model: the agent, the checkout and branch the session
+recorded, when it started and last did anything, how many turns it has, and the checkout's current
+`git status --short --branch` if the directory still exists. The second is a short narrative from a
+small model: what the session is about, what was decided, what is still open or waiting on you, and
+the last request and last reply in a line each.
+
+```
+recall recap                  # the newest session in this repo, other than the one you are in
+recall recap 5fd86b00
+recall recap --all            # the newest session on the machine
+recall recap 5fd86b00 --input-budget 12000
+recall recap 5fd86b00 --model-cmd "claude -p --model sonnet"
+```
+
+The model never states status. Its prompt forbids saying that work is done, merged, deployed or
+passing, and the model is not shown the checkout's state; the only state in the output is the facts
+part, and if the narrative uses a status word anyway (merged, released, passed) the footer lists it as repeated, unchecked talk. It is shown the session's first request and the newest turns that fit `--input-budget`
+(default 6000 tokens, counted at four bytes each), and the footer says how many turns in between were skipped.
+
+The narrative costs model tokens, a few tenths of a cent a call by default. recall runs the model
+as a command and sends the prompt on stdin: `claude -p --model haiku --effort medium` unless
+`--model-cmd` or `RECALL_RECAP_CMD` names another, which is split on spaces and quotes and run
+without a shell. A command that prints plain text works; one that prints Claude Code's JSON result
+also reports its cost and tokens, which the footer states. If the command is missing, fails or
+times out (`--timeout`), the facts still print with a line saying why, and the exit is `6` for a
+missing command and `7` for a failure. `recap` is not offered over MCP, because it spends tokens
+the caller did not budget.
 
 ### `recall resume`
 
@@ -260,6 +292,8 @@ but the compact guide page in place of the full one. See [`recall guide`](#recal
 | `2` | bad usage; the message names the valid flags |
 | `3` | archive problem |
 | `4` | output refused, because it breached `--max-bytes` |
+| `6` | a required external tool was missing (`recap`'s model command) |
+| `7` | anything else, including a model command that failed |
 
 Exit `1` is a real answer, not an error. Branch on it rather than treating it as a failure.
 
