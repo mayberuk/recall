@@ -119,7 +119,11 @@ recall recap 5fd86b00 --model-cmd "claude -p --model sonnet"
 The model never states status. Its prompt forbids saying that work is done, merged, deployed or
 passing, and the model is not shown the checkout's state; the only state in the output is the facts
 part, and if the narrative uses a status word anyway (merged, released, passed) the footer lists it as repeated, unchecked talk. It is shown the session's first request and the newest turns that fit `--input-budget`
-(default 6000 tokens, counted at four bytes each), and the footer says how many turns in between were skipped.
+(default 6000 tokens, counted at four bytes each), and the footer says how many turns in between were skipped. The first request and the user's newest request are always sent, cut to fit the budget when they are long.
+
+The narrative is the one part of recall that sends session text off the machine. The model command
+receives the excerpts, and the default, `claude`, sends them to Anthropic. Run it only on sessions
+you are willing to send there, or name a local model with `--model-cmd`.
 
 The narrative costs model tokens, a few tenths of a cent a call by default. recall runs the model
 as a command and sends the prompt on stdin: `claude -p --model haiku --effort medium` unless
@@ -127,7 +131,10 @@ as a command and sends the prompt on stdin: `claude -p --model haiku --effort me
 without a shell. A command that prints plain text works; one that prints Claude Code's JSON result
 also reports its cost and tokens, which the footer states. If the command is missing, fails or
 times out (`--timeout`), the facts still print with a line saying why, and the exit is `6` for a
-missing command and `7` for a failure. `recap` is not offered over MCP, because it spends tokens
+missing command and `7` for a failure. The reason is the exit code or the fact that the model
+reported an error, never the command's own output, which can quote the transcript; and the footer
+names an override command by its program and the number of arguments it hides, because arguments
+can carry a key. `recap` is not offered over MCP, because it spends tokens
 the caller did not budget.
 
 ### `recall resume`
@@ -377,7 +384,9 @@ recall makes **no network request of any kind** except from two verbs you type f
 | `recall update --check` | resolves the latest release and stops |
 | `recall doctor` | refreshes the cached version number, silently, at most once a day |
 
-Nothing else opens a socket. A search reads a small file next to the archive and never asks
+Nothing in recall itself opens a socket. The one verb that sends session text anywhere is `recall
+recap`: it pipes excerpts of one session to a model command, which sends them to its provider (see
+[`recall recap`](#recall-recap)). A search reads a small file next to the archive and never asks
 anybody, which is why a search still costs what the benchmarks say it costs, and why there is still
 no daemon and no background process.
 
@@ -439,11 +448,17 @@ nothing to go stale, and why nothing runs in the background.
 
 ### Does recall send my conversations anywhere?
 
-No. Every search runs on your machine against your own files. There is no account, no upload, no
-telemetry and no background process. The one network call in the whole binary is `recall update`,
-which asks the GitHub releases API which version is current, and only when you type it. Setting
-`RECALL_NO_UPDATE_CHECK` to any non-empty value turns that off too, after which recall opens no
-socket at all.
+Searching does not. Every search runs on your machine against your own files. There is no account,
+no upload, no telemetry and no background process. The one network call in recall itself is
+`recall update`, which asks the GitHub releases API which version is current, and only when you
+type it. Setting `RECALL_NO_UPDATE_CHECK` to any non-empty value turns that off too, after which
+recall opens no socket at all.
+
+The exception is `recall recap`, which you run on purpose. It pipes excerpts of one session (its
+first request and its newest turns, up to `--input-budget`) to a model command, by default
+`claude -p --model haiku`, and that command sends them to its provider. To keep everything on your
+machine, don't run `recap`, or point `--model-cmd` or `RECALL_RECAP_CMD` at a model that runs
+locally.
 
 ### Which coding agents does recall work with?
 

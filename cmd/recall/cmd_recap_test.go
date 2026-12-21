@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -101,7 +102,7 @@ func addSession(t *testing.T, c fixtures.Corpus, id, start string, n, size int) 
 }
 
 func TestRecapStatesFactsReadFromTheStoreAndTheCheckout(t *testing.T) {
-	c := harness(t)
+	c := recapHarness(t)
 	checkout := c.ScratchPath(fixtures.ScratchNormal)
 	t.Chdir(checkout)
 	if err := os.WriteFile(filepath.Join(checkout, "recap-marker.txt"), []byte("x"), 0o600); err != nil {
@@ -135,7 +136,7 @@ func TestRecapStatesFactsReadFromTheStoreAndTheCheckout(t *testing.T) {
 }
 
 func TestRecapJSONKeepsFactsAndNarrativeApart(t *testing.T) {
-	c := harness(t)
+	c := recapHarness(t)
 	t.Chdir(c.ScratchPath(fixtures.ScratchNormal))
 	model := newFakeModel(t, "Decided: nothing stated.\n", 0)
 
@@ -167,7 +168,7 @@ func TestRecapJSONKeepsFactsAndNarrativeApart(t *testing.T) {
 }
 
 func TestRecapPromptGoesOnStdinCarriesTheTranscriptAndForbidsStatusClaims(t *testing.T) {
-	c := harness(t)
+	c := recapHarness(t)
 	t.Chdir(c.ScratchPath(fixtures.ScratchNormal))
 	checkout := c.ScratchPath(fixtures.ScratchNormal)
 	if err := os.WriteFile(filepath.Join(checkout, "dirty-marker.txt"), []byte("x"), 0o600); err != nil {
@@ -207,7 +208,7 @@ func TestRecapPromptGoesOnStdinCarriesTheTranscriptAndForbidsStatusClaims(t *tes
 }
 
 func TestRecapSaysWhatItSkippedWhenTheSessionExceedsTheBudget(t *testing.T) {
-	c := harness(t)
+	c := recapHarness(t)
 	t.Chdir(c.ScratchPath(fixtures.ScratchNormal))
 	id := "aaaaaaaa-1111-4222-8333-444444444444"
 	addSession(t, c, id, "2026-09-01T09:00:00Z", 60, 900)
@@ -230,13 +231,13 @@ func TestRecapSaysWhatItSkippedWhenTheSessionExceedsTheBudget(t *testing.T) {
 	if !strings.Contains(stdin, "turns omitted") {
 		t.Errorf("the prompt does not tell the model turns are missing")
 	}
-	if !strings.Contains(out, "(--input-budget)") || !strings.Contains(out, "earlier turns in between were skipped") {
+	if !strings.Contains(out, "(--input-budget)") || !strings.Contains(out, "the model saw 6 of 60 turns") || !strings.Contains(out, "54 in between were skipped") {
 		t.Errorf("the footer does not say turns were skipped:\n%s", out)
 	}
 }
 
 func TestRecapFooterNamesEverythingReadWhenNothingWasSkipped(t *testing.T) {
-	c := harness(t)
+	c := recapHarness(t)
 	t.Chdir(c.ScratchPath(fixtures.ScratchNormal))
 	model := newFakeModel(t, "About: x\n", 0)
 
@@ -259,7 +260,7 @@ func TestRecapFooterNamesEverythingReadWhenNothingWasSkipped(t *testing.T) {
 }
 
 func TestRecapReportsTheCostAClaudeStyleAnswerCarries(t *testing.T) {
-	c := harness(t)
+	c := recapHarness(t)
 	t.Chdir(c.ScratchPath(fixtures.ScratchNormal))
 	answer := `{"type":"result","is_error":false,"result":"About: retries.","total_cost_usd":0.0123,` +
 		`"usage":{"input_tokens":100,"cache_creation_input_tokens":20,"cache_read_input_tokens":3,"output_tokens":45}}`
@@ -278,7 +279,7 @@ func TestRecapReportsTheCostAClaudeStyleAnswerCarries(t *testing.T) {
 }
 
 func TestRecapWithNoModelPrintsFactsAndExitsWithToolMissing(t *testing.T) {
-	c := harness(t)
+	c := recapHarness(t)
 	t.Chdir(c.ScratchPath(fixtures.ScratchNormal))
 
 	out, err := callRecap(t, fixtures.SessNeedle, "--model-cmd", filepath.Join(t.TempDir(), "no-such-cli"))
@@ -299,7 +300,7 @@ func TestRecapWithNoModelPrintsFactsAndExitsWithToolMissing(t *testing.T) {
 }
 
 func TestRecapModelFailuresKeepTheFactsAndExitSeven(t *testing.T) {
-	c := harness(t)
+	c := recapHarness(t)
 	t.Chdir(c.ScratchPath(fixtures.ScratchNormal))
 	for _, tt := range []struct {
 		name   string
@@ -310,7 +311,8 @@ func TestRecapModelFailuresKeepTheFactsAndExitSeven(t *testing.T) {
 	}{
 		{"non-zero exit", "boom", 3, nil, "failed"},
 		{"empty answer", "", 0, nil, "printed nothing"},
-		{"error envelope", `{"is_error":true,"result":"rate limited"}`, 0, nil, "rate limited"},
+		{"error envelope", `{"is_error":true,"result":"rate limited"}`, 0, nil, "reported an error"},
+		{"error envelope with no result text", `{"is_error":true,"errors":["no such model"]}`, 0, nil, "reported an error"},
 		{"timeout", "", 0, []string{"--timeout", "150ms"}, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -341,7 +343,7 @@ func TestRecapModelFailuresKeepTheFactsAndExitSeven(t *testing.T) {
 }
 
 func TestRecapWithNoSessionTakesTheNewestOtherThanTheCaller(t *testing.T) {
-	c := harness(t)
+	c := recapHarness(t)
 	t.Chdir(c.ScratchPath(fixtures.ScratchNormal))
 	newest := "bbbbbbbb-1111-4222-8333-444444444444"
 	older := "cccccccc-1111-4222-8333-444444444444"
@@ -376,7 +378,7 @@ func TestRecapWithNoSessionTakesTheNewestOtherThanTheCaller(t *testing.T) {
 }
 
 func TestRecapModelCommandPrecedenceIsFlagThenEnvironment(t *testing.T) {
-	c := harness(t)
+	c := recapHarness(t)
 	t.Chdir(c.ScratchPath(fixtures.ScratchNormal))
 	fromEnv := newFakeModel(t, "env answer\n", 0)
 	fromFlag := newFakeModel(t, "flag answer\n", 0)
@@ -393,6 +395,7 @@ func TestRecapModelCommandPrecedenceIsFlagThenEnvironment(t *testing.T) {
 }
 
 func TestRecapReadsACodexSession(t *testing.T) {
+	pinRecapEnvironment(t, "codex")
 	pinCodexSelection(t)
 	harnessAt(t)
 	codex := fixtures.MaterializeCodex(t)
@@ -412,7 +415,7 @@ func TestRecapReadsACodexSession(t *testing.T) {
 }
 
 func TestRecapArgumentErrors(t *testing.T) {
-	c := harness(t)
+	c := recapHarness(t)
 	t.Chdir(c.ScratchPath(fixtures.ScratchNormal))
 	for _, tt := range []struct {
 		name string
@@ -552,10 +555,11 @@ func TestShortenKeepsBothEndsAndRuneBoundaries(t *testing.T) {
 }
 
 func TestNewestSessionSkipsTheCaller(t *testing.T) {
+	h := schema.AuthorHuman
 	turns := []schema.Turn{
-		{Session: "old", TS: "2026-01-01T00:00:00Z"},
-		{Session: "new", TS: "2026-02-01T00:00:00Z"},
-		{Session: "new", TS: "2026-01-02T00:00:00Z"},
+		{Session: "old", Author: h, TS: "2026-01-01T00:00:00Z"},
+		{Session: "new", Author: h, TS: "2026-02-01T00:00:00Z"},
+		{Session: "new", Author: h, TS: "2026-01-02T00:00:00Z"},
 	}
 	if got := newestSession(turns, ""); got != "new" {
 		t.Errorf("newest = %q, want new", got)
@@ -585,7 +589,7 @@ func TestGitStatusNamesWhyItCouldNotBeRead(t *testing.T) {
 }
 
 func TestRecapJSONLCarriesARecapLineThenACoverageLine(t *testing.T) {
-	c := harness(t)
+	c := recapHarness(t)
 	t.Chdir(c.ScratchPath(fixtures.ScratchNormal))
 	model := newFakeModel(t, "About: x\n", 0)
 
@@ -675,7 +679,7 @@ func TestStatusWordsListsWhatTheNarrativeClaims(t *testing.T) {
 }
 
 func TestRecapFooterFlagsStatusWordsAMisbehavingModelWrote(t *testing.T) {
-	c := harness(t)
+	c := recapHarness(t)
 	t.Chdir(c.ScratchPath(fixtures.ScratchNormal))
 
 	bad := newFakeModel(t, "About: retries. The fix was merged and deployed.\n", 0)
@@ -729,5 +733,374 @@ func TestRecapPromptNamesTheLastTurnOfEachSide(t *testing.T) {
 	none := recapPrompt([]pickedTurn{{n: 1, turn: schema.Turn{Author: schema.AuthorAssistant}, text: "x"}}, 1, 0)
 	if !strings.Contains(none, "no turn from the user") {
 		t.Errorf("a session with no user turn must say so")
+	}
+}
+
+// pinRecapEnvironment keeps a recap test off the machine it runs on: the agent
+// is named instead of detected from the environment, the Codex store is an empty
+// temporary directory, and no calling-session id is inherited. A test run from
+// inside a Codex or Claude Code session would otherwise read that agent's real
+// store, and a whole-machine corpus load is what exhausted the devbox's memory.
+func pinRecapEnvironment(t *testing.T, agent string) {
+	t.Helper()
+	t.Setenv("RECALL_AGENT", agent)
+	t.Setenv("CODEX_HOME", filepath.Join(t.TempDir(), "codex-home"))
+	for _, k := range []string{"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID"} {
+		t.Setenv(k, "")
+	}
+}
+
+func recapHarness(t *testing.T) fixtures.Corpus {
+	t.Helper()
+	pinRecapEnvironment(t, "claude-code")
+	return harness(t)
+}
+
+func scriptModel(t *testing.T, body string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake model is a sh script")
+	}
+	path := filepath.Join(t.TempDir(), "scriptmodel")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\ncat >/dev/null\n"+body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestRecapHarnessIgnoresTheAgentTheTestsRunInside(t *testing.T) {
+	t.Setenv("CODEX_THREAD_ID", "019b1df0-0000-7000-8000-000000000000")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "caller")
+	t.Setenv("RECALL_AGENT", "codex")
+	recapHarness(t)
+	for _, k := range []string{"CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_CODE_SESSION_ID"} {
+		if v := os.Getenv(k); v != "" {
+			t.Errorf("%s = %q leaked into a recap test", k, v)
+		}
+	}
+	if got := os.Getenv("RECALL_AGENT"); got != "claude-code" {
+		t.Errorf("RECALL_AGENT = %q, want claude-code", got)
+	}
+	if home := os.Getenv("CODEX_HOME"); home == "" || !strings.HasPrefix(home, os.TempDir()) {
+		t.Errorf("CODEX_HOME = %q, want a temporary directory", home)
+	}
+}
+
+func TestRecapWithNoSessionExcludesACodexCallerAndSaysHowItChose(t *testing.T) {
+	c := recapHarness(t)
+	t.Chdir(c.ScratchPath(fixtures.ScratchNormal))
+	newest := "bbbbbbbb-1111-4222-8333-444444444444"
+	older := "cccccccc-1111-4222-8333-444444444444"
+	addSession(t, c, older, "2030-01-01T09:00:00Z", 4, 20)
+	addSession(t, c, newest, "2030-06-01T09:00:00Z", 4, 20)
+	model := newFakeModel(t, "About: x\n", 0)
+
+	for _, env := range []string{"CODEX_THREAD_ID", "CODEX_SESSION_ID"} {
+		t.Run(env, func(t *testing.T) {
+			t.Setenv(env, newest)
+			out, err := callRecap(t, "--model-cmd", model.path)
+			if err != nil {
+				t.Fatalf("recap: %v", err)
+			}
+			if !strings.HasPrefix(out, older) {
+				t.Errorf("recapped the Codex caller's own session:\n%s", out)
+			}
+			if !strings.Contains(out, "other than the calling session") {
+				t.Errorf("the footer does not say the caller was left out:\n%s", out)
+			}
+		})
+	}
+
+	out, err := callRecap(t, "--model-cmd", model.path)
+	if err != nil {
+		t.Fatalf("recap with no caller id: %v", err)
+	}
+	if !strings.Contains(out, "calling session could not be detected") || strings.Contains(out, "other than the calling session") {
+		t.Errorf("with no caller id the footer must not claim an exclusion:\n%s", out)
+	}
+
+	t.Setenv("CODEX_THREAD_ID", newest)
+	out, err = callRecap(t, "--include-self", "--model-cmd", model.path)
+	if err != nil {
+		t.Fatalf("recap --include-self: %v", err)
+	}
+	if !strings.HasPrefix(out, newest) || !strings.Contains(out, "including the calling session") {
+		t.Errorf("--include-self must pick the newest and say the caller was allowed:\n%s", out)
+	}
+}
+
+func TestRecapFactsCountASubagentRecordWithNoNameAndKeepItOffTheCheckout(t *testing.T) {
+	turns := []schema.Turn{
+		{Author: schema.AuthorHuman, TS: "2026-01-01T00:00:00Z", Repo: "github.com/acme/api", CWD: "/work/api", Branch: "main", Text: "go"},
+		{Author: schema.AuthorAssistant, TS: "2026-01-01T00:01:00Z", Repo: "github.com/acme/api", CWD: "/work/api", Branch: "main", Text: "ok"},
+		{Author: schema.AuthorAgent, TS: "2026-01-01T00:02:00Z", Repo: "github.com/acme/other", CWD: "/work/other", Branch: "side", Text: "sub"},
+	}
+	facts, dialogue, notRead, _ := recapFacts(turns)
+	if facts.Checkout != "/work/api" || facts.Branch != "main" || facts.Repo != "github.com/acme/api" {
+		t.Errorf("repo, checkout, branch = %q, %q, %q; a subagent record moved the main thread", facts.Repo, facts.Checkout, facts.Branch)
+	}
+	if facts.SubagentTurns != 1 || notRead != 1 || len(dialogue) != 2 {
+		t.Errorf("subagent turns = %d, not read = %d, dialogue = %d; want 1, 1, 2", facts.SubagentTurns, notRead, len(dialogue))
+	}
+}
+
+func TestRecapFailureNeverEchoesTheModelsStderrOrTheCommandsArguments(t *testing.T) {
+	c := recapHarness(t)
+	t.Chdir(c.ScratchPath(fixtures.ScratchNormal))
+	failing := scriptModel(t, "echo 'TRANSCRIPT-LEAK we settled on the quixotrope adapter' >&2\nexit 3\n")
+
+	for _, extra := range [][]string{nil, {"--json"}} {
+		args := append([]string{fixtures.SessNeedle, "--model-cmd", failing + " --api-key sk-SECRET"}, extra...)
+		out, err := callRecap(t, args...)
+		if err == nil {
+			t.Fatalf("a failing model succeeded:\n%s", out)
+		}
+		if strings.Contains(out, "TRANSCRIPT-LEAK") || strings.Contains(out, "quixotrope adapter") || strings.Contains(err.Error(), "TRANSCRIPT-LEAK") {
+			t.Errorf("the model's stderr reached the output:\n%s", out)
+		}
+		if strings.Contains(out, "sk-SECRET") || strings.Contains(err.Error(), "sk-SECRET") {
+			t.Errorf("a command argument reached the output:\n%s", out)
+		}
+		if !strings.Contains(out, "exited with status 3") {
+			t.Errorf("the failure reason lacks the exit code:\n%s", out)
+		}
+	}
+	out, _ := callRecap(t, fixtures.SessNeedle, "--model-cmd", failing+" --api-key sk-SECRET")
+	if !strings.Contains(out, "model: "+failing+" (2 arguments hidden)") {
+		t.Errorf("the footer should name the command and how many arguments it hides:\n%s", out)
+	}
+
+	envelope := scriptModel(t, `echo '{"is_error":true,"result":"TRANSCRIPT-LEAK echoed back"}'`+"\n")
+	out, err := callRecap(t, fixtures.SessNeedle, "--model-cmd", envelope)
+	if err == nil || strings.Contains(out, "TRANSCRIPT-LEAK") || strings.Contains(err.Error(), "TRANSCRIPT-LEAK") {
+		t.Errorf("an error envelope's text reached the output (err %v):\n%s", err, out)
+	}
+
+	_, err = callRecap(t, fixtures.SessNeedle, "--model-cmd", `claude "-p sk-SECRET`)
+	if err == nil || strings.Contains(err.Error(), "sk-SECRET") {
+		t.Errorf("an unreadable command echoed its text: %v", err)
+	}
+}
+
+func TestRecapDefaultCommandIsShownInFull(t *testing.T) {
+	argv, err := recapArgv("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := modelCommandLabel(argv, true); got != displayCmd(argv) || !strings.Contains(got, "--model haiku") {
+		t.Errorf("the default command's label = %q, want the whole command", got)
+	}
+	if got := modelCommandLabel([]string{"claude"}, false); got != "claude" {
+		t.Errorf("a bare override's label = %q", got)
+	}
+	if got := modelCommandLabel([]string{"claude", "-p"}, false); got != "claude (1 argument hidden)" {
+		t.Errorf("a one-argument override's label = %q", got)
+	}
+}
+
+func TestPickTurnsAlwaysKeepsTheNewestUserRequest(t *testing.T) {
+	d := []schema.Turn{
+		{Author: schema.AuthorHuman, Text: "first request"},
+		{Author: schema.AuthorAssistant, Text: "a1"},
+		{Author: schema.AuthorHuman, Text: "THE REAL LAST REQUEST"},
+	}
+	for i := 0; i < 23; i++ {
+		d = append(d, schema.Turn{Author: schema.AuthorAssistant, Text: fmt.Sprintf("work-%02d ", i) + strings.Repeat("w", 400)})
+	}
+	picked, skipped := pickTurns(d, 3000)
+	var got *pickedTurn
+	for i := range picked {
+		if picked[i].n == 3 {
+			got = &picked[i]
+		}
+	}
+	if got == nil || got.text != "THE REAL LAST REQUEST" {
+		t.Fatalf("the user's newest request (turn 3) was dropped; picked %d of %d, skipped %d", len(picked), len(d), skipped)
+	}
+	if prompt := recapPrompt(picked, len(d), skipped); !strings.Contains(prompt, "The user's last turn is turn 3.") {
+		t.Errorf("the prompt names the wrong turn as the user's last:\n%s", prompt[strings.Index(prompt, "The user's last"):])
+	}
+	if picked[len(picked)-1].n != len(d) {
+		t.Errorf("the newest turn is not last: %d", picked[len(picked)-1].n)
+	}
+}
+
+func TestPickTurnsStaysWithinTheBudgetWhenTheRequiredTurnsAreLong(t *testing.T) {
+	const budget = 2000
+	d := []schema.Turn{
+		{Author: schema.AuthorHuman, Text: strings.Repeat("a", 4000)},
+		{Author: schema.AuthorAssistant, Text: strings.Repeat("b", 4000)},
+	}
+	picked, _ := pickTurns(d, budget)
+	if got := transcriptBytes(picked); got > budget {
+		t.Errorf("sent %d bytes of transcript under a %d-byte budget", got, budget)
+	}
+	if len(picked) != 2 || !picked[0].shortened || !picked[1].shortened {
+		t.Errorf("both required turns must still be sent, cut to fit: %+v", picked)
+	}
+	if !strings.HasPrefix(picked[0].text, "aaa") || !strings.HasSuffix(picked[1].text, "bbb") {
+		t.Errorf("a cut turn lost an end")
+	}
+
+	three := append(d, schema.Turn{Author: schema.AuthorHuman, Text: strings.Repeat("c", 4000)}, schema.Turn{Author: schema.AuthorAssistant, Text: strings.Repeat("d", 4000)})
+	picked, _ = pickTurns(three, budget)
+	if got := transcriptBytes(picked); got > budget {
+		t.Errorf("sent %d bytes with three required turns under a %d-byte budget", got, budget)
+	}
+}
+
+func TestRecapInputBudgetBoundsWhatReachesTheModel(t *testing.T) {
+	c := recapHarness(t)
+	t.Chdir(c.ScratchPath(fixtures.ScratchNormal))
+	id := "dddddddd-1111-4222-8333-444444444444"
+	addSession(t, c, id, "2026-09-01T09:00:00Z", 2, 4000)
+	model := newFakeModel(t, "About: x\n", 0)
+
+	if _, err := callRecap(t, id, "--input-budget", "500", "--model-cmd", model.path); err != nil {
+		t.Fatalf("recap: %v", err)
+	}
+	stdin := model.stdin(t)
+	body := stdin[strings.LastIndex(stdin, "<transcript>\n"):]
+	if len(body) > 500*BytesPerToken+300 {
+		t.Errorf("the transcript part of the prompt is %d bytes under a 500-token (%d-byte) budget", len(body), 500*BytesPerToken)
+	}
+}
+
+func TestNewestSessionSkipsASessionWithNoMainThreadTurns(t *testing.T) {
+	h, a, sub := schema.AuthorHuman, schema.AuthorAssistant, schema.AuthorAgent
+	turns := []schema.Turn{
+		{Session: "main", Author: h, TS: "2026-01-01T00:00:00Z"},
+		{Session: "main", Author: a, TS: "2026-01-01T00:01:00Z"},
+		{Session: "subagents-only", Author: sub, TS: "2026-03-01T00:00:00Z"},
+		{Session: "nicknamed", Author: a, Agent: "worker", TS: "2026-04-01T00:00:00Z"},
+		{Session: "system-only", Author: schema.AuthorSystem, TS: "2026-05-01T00:00:00Z"},
+	}
+	if got := newestSession(turns, ""); got != "main" {
+		t.Errorf("newest = %q, want main: the others have no turn from the user or the main agent", got)
+	}
+}
+
+func TestGitStatusIgnoresAnInheritedGitDir(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	other, mine := t.TempDir(), t.TempDir()
+	for _, dir := range []string{other, mine} {
+		if out, err := exec.Command("git", "-C", dir, "init", "-q", "-b", "main").CombinedOutput(); err != nil {
+			t.Fatalf("git init: %v\n%s", err, out)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(other, "belongs-to-the-other-repo.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mine, "belongs-here.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	t.Setenv("GIT_WORK_TREE", other)
+
+	status, note := gitStatus(mine)
+	if note != "" {
+		t.Fatalf("git status failed: %s", note)
+	}
+	if !strings.Contains(status, "belongs-here.txt") || strings.Contains(status, "belongs-to-the-other-repo") {
+		t.Errorf("git status followed the inherited GIT_DIR:\n%s", status)
+	}
+}
+
+func TestParseModelOutputTreatsIsErrorAsAFailureWhateverTheShape(t *testing.T) {
+	for _, in := range []string{
+		`{"is_error":true,"errors":["no such model"]}`,
+		`{"is_error":true,"result":{"message":"overloaded"}}`,
+		`{"is_error":true}`,
+		`{"is_error":true,"result":"rate limited"}`,
+	} {
+		if ans, err := parseModelOutput([]byte(in)); err == nil {
+			t.Errorf("parseModelOutput(%s) = %+v, want an error", in, ans)
+		}
+	}
+	if _, err := parseModelOutput([]byte(`{"is_error":false,"result":"About: x"}`)); err != nil {
+		t.Errorf("a clean envelope was rejected: %v", err)
+	}
+}
+
+func TestRecapFactsOrderTimestampsByInstantNotByText(t *testing.T) {
+	turns := []schema.Turn{
+		{Author: schema.AuthorHuman, TS: "2026-08-01T10:00:00+05:00", Text: "a"},
+		{Author: schema.AuthorAssistant, TS: "2026-08-01T07:00:00Z", Text: "b"},
+		{Author: schema.AuthorAssistant, TS: "2026-08-01T04:30:00-02:00", Text: "c"},
+	}
+	facts, _, _, _ := recapFacts(turns)
+	if facts.Started != "2026-08-01T05:00:00.000Z" {
+		t.Errorf("started = %q, want 05:00Z, the earliest instant", facts.Started)
+	}
+	if facts.LastActivity != "2026-08-01T07:00:00.000Z" {
+		t.Errorf("last activity = %q, want 07:00Z, the latest instant (04:30-02:00 is 06:30Z)", facts.LastActivity)
+	}
+}
+
+func TestNewestSessionOrdersByInstantNotByText(t *testing.T) {
+	h := schema.AuthorHuman
+	turns := []schema.Turn{
+		{Session: "east", Author: h, TS: "2026-08-01T10:00:00+05:00"},
+		{Session: "utc", Author: h, TS: "2026-08-01T07:00:00Z"},
+	}
+	if got := newestSession(turns, ""); got != "utc" {
+		t.Errorf("newest = %q, want utc (07:00Z is later than 05:00Z)", got)
+	}
+}
+
+func TestRecapFooterClaimsCoverageOnlyAfterTheModelAnswered(t *testing.T) {
+	c := recapHarness(t)
+	t.Chdir(c.ScratchPath(fixtures.ScratchNormal))
+
+	out, err := callRecap(t, fixtures.SessNeedle, "--model-cmd", filepath.Join(t.TempDir(), "no-such-cli"))
+	if err == nil {
+		t.Fatal("a missing model succeeded")
+	}
+	if strings.Contains(out, "the model saw") {
+		t.Errorf("the footer says the model saw turns, but it never ran:\n%s", out)
+	}
+	if !strings.Contains(out, "no turns were read by a model") {
+		t.Errorf("the footer does not say nothing was read:\n%s", out)
+	}
+
+	failing := scriptModel(t, "exit 4\n")
+	out, err = callRecap(t, fixtures.SessNeedle, "--model-cmd", failing)
+	if err == nil || strings.Contains(out, "the model saw") {
+		t.Errorf("a failed call claims the model saw the turns (err %v):\n%s", err, out)
+	}
+
+	ok := newFakeModel(t, "About: x\n", 0)
+	out, err = callRecap(t, fixtures.SessNeedle, "--model-cmd", ok.path)
+	if err != nil || !strings.Contains(out, "the model saw all 5 turns") {
+		t.Errorf("a successful call lost its coverage line (err %v):\n%s", err, out)
+	}
+}
+
+func TestRecapShowsAnUnknownCostAsUnknownNotAsFree(t *testing.T) {
+	c := recapHarness(t)
+	t.Chdir(c.ScratchPath(fixtures.ScratchNormal))
+
+	noPrice := newFakeModel(t, `{"is_error":false,"result":"About: x","usage":{"input_tokens":10,"output_tokens":5}}`, 0)
+	out, err := callRecap(t, fixtures.SessNeedle, "--model-cmd", noPrice.path)
+	if err != nil {
+		t.Fatalf("recap: %v", err)
+	}
+	if strings.Contains(out, "$0.0000") || !strings.Contains(out, "10 tokens in, 5 out · cost unknown") {
+		t.Errorf("a missing price must read as unknown:\n%s", out)
+	}
+	j, err := callRecap(t, fixtures.SessNeedle, "--json", "--model-cmd", noPrice.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := decodeJSON(t, j)["model"].(map[string]any); m["cost_usd"] != nil {
+		t.Errorf("cost_usd = %v in --json, want it absent when the command reported no price", m["cost_usd"])
+	}
+
+	free := newFakeModel(t, `{"is_error":false,"result":"About: x","total_cost_usd":0,"usage":{"input_tokens":10,"output_tokens":5}}`, 0)
+	out, err = callRecap(t, fixtures.SessNeedle, "--model-cmd", free.path)
+	if err != nil || !strings.Contains(out, "· $0.0000") {
+		t.Errorf("a reported price of zero must still print as $0.0000 (err %v):\n%s", err, out)
 	}
 }

@@ -243,6 +243,11 @@ recall makes **no network request of any kind** except from `recall update` and 
 doctor`, which refreshes a cached version number once a day. A search reads that cache and never
 asks anybody, so there is still no daemon, no background process, and no cost to an answer.
 
+One verb sends session text off the machine: `recall recap`. It pipes the session's first request
+and its newest turns (up to `--input-budget`) to a model command, `claude -p --model haiku` by
+default, and that command sends them to its provider. recall opens no connection itself. Don't run
+`recap`, or point `--model-cmd` or `RECALL_RECAP_CMD` at a model on your machine, and nothing leaves.
+
 When a newer release is cached, commands print one line about it on **stderr**, only to a terminal,
 at most once a day. It never touches stdout, so it cannot land in a piped answer or an agent's
 context. `RECALL_NO_UPDATE_CHECK` set to any non-empty value turns off both the check and the

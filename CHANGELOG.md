@@ -20,7 +20,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   The model is an external command, `claude -p --model haiku --effort medium` by default, with the
   prompt on stdin; `--model-cmd` or `RECALL_RECAP_CMD` replaces it. If the command is missing or
   fails the facts still print with the reason, and the exit is `6` or `7` (new error code
-  `model_failed`). No new dependency, no cache, and not an MCP tool.
+  `model_failed`). It is the one verb that sends session text off the machine: the excerpts go to the
+  model command, and the default sends them to its provider. Don't run it, or point `--model-cmd`
+  at a local model, to keep them here. A failure's reason is the exit code, never the command's
+  own output, and an override command is named without its arguments. No new dependency, no cache,
+  and not an MCP tool.
 
 ## [1.4.0] - 2026-12-12
 

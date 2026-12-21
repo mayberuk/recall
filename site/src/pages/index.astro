@@ -102,7 +102,7 @@ const agentFigures = [
 
 const privacy = [
   ['Account required', 'none'],
-  ['Anything about your history, sent', 'none'],
+  ['Anything about your history, sent', 'none, unless you run recall recap'],
   ['Telemetry, analytics, crash reports', 'none'],
   ['Background process or daemon', 'none'],
   ['Cloud index of your history', 'none'],
@@ -128,7 +128,7 @@ const schema = [
 ];
 ---
 <Base title="recall, search every Claude Code and Codex conversation on your machine"
-      description="recall finds any past Claude Code or Codex conversation on your machine in about 30 milliseconds, even when you cannot remember the words you used. No index, nothing uploaded, and your agent can search it directly over MCP."
+      description="recall finds any past Claude Code or Codex conversation on your machine in about 30 milliseconds, even when you cannot remember the words you used. No index, searching uploads nothing, and your agent can search it directly over MCP."
       schema={schema}>
 
 <div class="feed l" aria-hidden="true"></div>
@@ -254,7 +254,7 @@ found elsewhere: 5 hits in 1 other repo
           <div><h3>It reaches for it unprompted</h3><p>“Have we hit this before?” is enough. You never say the word recall.</p></div>
           <div><h3>Answers stay small</h3><p>A few hundred tokens, not a transcript.</p></div>
           <div><h3>Read-only, always</h3><p>Five tools. None can write, delete or alter anything.</p></div>
-          <div><h3>Nothing goes anywhere</h3><p>Your machine, your files. No account, no upload.</p></div>
+          <div><h3>Searches stay local</h3><p>Your machine, your files. No account, no upload. Only <code>recall recap</code>, which you run yourself, sends session excerpts to a model.</p></div>
         </div>
         <p class="cap agentsCap">One click, seven clients</p>
         <Agents />
@@ -342,9 +342,9 @@ found elsewhere: 5 hits in 1 other repo
 
 <section>
   <div class="wrap">
-    <h2>It never leaves the <span class="hl">machine</span></h2>
-    <p>Not a policy, and not a setting you have to find. There is no code in recall that uploads
-    anything, because there is nowhere for it to go.</p>
+    <h2>Searching never leaves the <span class="hl">machine</span></h2>
+    <p>Not a policy, and not a setting you have to find. recall's search code opens no connection,
+    because there is nowhere for it to send anything.</p>
 
     <div class="meters" id="meters">
       <div class="meter">
@@ -354,7 +354,7 @@ found elsewhere: 5 hits in 1 other repo
         <p class="meterS">every byte of every past conversation, on every search</p>
       </div>
       <div class="meter out">
-        <p class="cap">Sent anywhere</p>
+        <p class="cap">Sent by a search</p>
         <p class="meterN"><span class="zero">0</span> <small>B</small></p>
         <div class="meterBar"><b class="flat"></b></div>
         <p class="meterS">the counter that does not move, and the reason there is no account</p>
@@ -365,9 +365,14 @@ found elsewhere: 5 hits in 1 other repo
       <div><dt>{k}</dt><dd class="none">{v}</dd></div>
     ))}</dl>
 
-    <p class="data foot">recall makes one kind of network request, ever: <code>recall update</code>
+    <p class="data foot">recall itself makes one kind of network request: <code>recall update</code>
       asking GitHub which version is current, and only when you type it.
       <a href="/docs/#staying-current">What that sends, and how to switch it off</a>.</p>
+    <p class="data foot">One verb sends session text off the machine: <code>recall recap</code>.
+      It pipes the first request and the newest turns of one session to a model command, by default
+      <code>claude -p --model haiku</code>, which sends them to its provider. Don't run it, or point
+      <code>--model-cmd</code> at a model on your machine, and nothing leaves.
+      <a href="/docs/#recall-recap">What it sends</a>.</p>
   </div>
 </section>
 </main>

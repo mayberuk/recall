@@ -122,7 +122,7 @@ func recap(args []string, out io.Writer) error {
 	tiers := []schema.Tier{schema.TierConversation}
 	var turns []schema.Turn
 	var id string
-	var sc *render.Scope
+	var pick string
 	var c *corpus
 	if len(words) == 1 {
 		if c, err = openCorpus(cmd.noUpdate, tiers, nil); err != nil {
@@ -134,11 +134,11 @@ func recap(args []string, out io.Writer) error {
 		turns = sessionTurns(c.turns, id)
 	} else {
 		scope := scopeOf(&searchFlags{SearchFlags: SearchFlags{All: cmd.all, Repo: cmd.repo}})
-		sc = &scope
-		if c, err = openCorpus(cmd.noUpdate, tiers, sc); err != nil {
+		if c, err = openCorpus(cmd.noUpdate, tiers, &scope); err != nil {
 			return err
 		}
-		self := callingSession(cmd.includeSelf)
+		self := recapCaller(cmd.includeSelf)
+		pick = recapPickNote(scope, cmd.includeSelf, self)
 		if id = newestSession(inScope(c.turns, scope), self); id == "" {
 			return fperr.New(fperr.NotFound, "no session to recap %s — name one, or --all reaches the machine", scopeWords(scope))
 		}
@@ -172,7 +172,7 @@ func recap(args []string, out io.Writer) error {
 			NotRead:      notRead,
 			Unwrapped:    unwrapped,
 		},
-		Model: render.RecapModel{Command: displayCmd(argv)},
+		Model: render.RecapModel{Command: modelCommandLabel(argv, usingDefault)},
 	}
 
 	started := time.Now()
@@ -186,7 +186,7 @@ func recap(args []string, out io.Writer) error {
 	} else {
 		view.NarrativeError = modelErr.Msg
 	}
-	view.Coverage = recapCoverage(c, view, sc)
+	view.Coverage = recapCoverage(c, view, pick)
 
 	body, err := renderRecap(view, g, g.Palette(out))
 	if err != nil {
@@ -220,23 +220,72 @@ func scopeWords(sc render.Scope) string {
 	}
 }
 
-// newestSession is the session with the latest turn, other than the caller's
-// own: recapping the session that asked would answer "where are we" with itself.
-func newestSession(turns []schema.Turn, self string) string {
-	latest := map[string]string{}
-	for i := range turns {
-		t := &turns[i]
-		if t.Session == "" || (self != "" && t.Session == self) {
-			continue
-		}
-		if t.TS > latest[t.Session] || latest[t.Session] == "" {
-			latest[t.Session] = t.TS
+// recapCallerEnv are the variables the agents set to their own session id.
+// search.go's callingSession reads only the first, which is right for the verbs
+// that search a Claude Code store; a recap may name a Codex session.
+var recapCallerEnv = []string{"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID"}
+
+func recapCaller(include bool) string {
+	if include {
+		return ""
+	}
+	for _, k := range recapCallerEnv {
+		if v := os.Getenv(k); v != "" {
+			return v
 		}
 	}
-	best, bestTS := "", ""
-	for id, ts := range latest {
-		if ts > bestTS || (ts == bestTS && id > best) {
-			best, bestTS = id, ts
+	return ""
+}
+
+// recapPickNote is the footer's account of how a session was chosen with none
+// named. It claims an exclusion only when a caller id was found to exclude.
+func recapPickNote(sc render.Scope, include bool, self string) string {
+	base := "session chosen as the newest " + scopeWords(sc)
+	switch {
+	case include:
+		return base + ", including the calling session (--include-self)"
+	case self != "":
+		return base + " other than the calling session"
+	}
+	return base + "; the calling session could not be detected (none of " + strings.Join(recapCallerEnv, ", ") +
+		" is set), so it may be the one recapped"
+}
+
+// isSubagent is a turn that is not on the main thread. A Codex rollout names its
+// subagent, a Claude Code sidechain record does not; both are told apart here.
+func isSubagent(t schema.Turn) bool { return t.Agent != "" || t.Author == schema.AuthorAgent }
+
+const recapStampLayout = "2006-01-02T15:04:05.000Z"
+
+// instant parses a stored timestamp. Zones differ between agents and between
+// records, so the order of two timestamps is the order of their text only by luck.
+func instant(ts string) (time.Time, bool) {
+	at, err := time.Parse(time.RFC3339, ts)
+	return at, err == nil
+}
+
+// newestSession is the session whose main thread spoke last, other than the
+// caller's own: recapping the session that asked would answer "where are we"
+// with itself. A session made only of subagent or system records has no
+// conversation to recap and is passed over.
+func newestSession(turns []schema.Turn, self string) string {
+	latest := map[string]time.Time{}
+	for i := range turns {
+		t := &turns[i]
+		if t.Session == "" || (self != "" && t.Session == self) || isSubagent(*t) {
+			continue
+		}
+		if t.Author != schema.AuthorHuman && t.Author != schema.AuthorAssistant {
+			continue
+		}
+		if at, ok := instant(t.TS); ok && at.After(latest[t.Session]) {
+			latest[t.Session] = at
+		}
+	}
+	best, bestAt := "", time.Time{}
+	for id, at := range latest {
+		if at.After(bestAt) || (at.Equal(bestAt) && id > best) {
+			best, bestAt = id, at
 		}
 	}
 	return best
@@ -260,22 +309,24 @@ func recapFacts(turns []schema.Turn) (facts render.RecapFacts, dialogue []schema
 	if n, ok := agentNames[first.Origin]; ok {
 		facts.Agent = n
 	}
-	facts.Started, facts.LastActivity = first.TS, first.TS
+	var started, last time.Time
 	for i := range turns {
 		t := turns[i]
-		if t.TS != "" && (facts.Started == "" || t.TS < facts.Started) {
-			facts.Started = t.TS
+		if at, ok := instant(t.TS); ok {
+			if started.IsZero() || at.Before(started) {
+				started = at
+			}
+			if at.After(last) {
+				last = at
+			}
 		}
-		if t.TS > facts.LastActivity {
-			facts.LastActivity = t.TS
-		}
-		if t.Agent == "" {
+		if !isSubagent(t) {
 			facts.Repo = cmp.Or(t.Repo, facts.Repo)
 			facts.Checkout = cmp.Or(t.CWD, facts.Checkout)
 			facts.Branch = cmp.Or(t.Branch, facts.Branch)
 		}
 		switch {
-		case t.Agent != "":
+		case isSubagent(t):
 			facts.SubagentTurns++
 			notRead++
 		case t.Author == schema.AuthorHuman && isContextWrapper(t.Text):
@@ -294,6 +345,10 @@ func recapFacts(turns []schema.Turn) (facts render.RecapFacts, dialogue []schema
 		}
 	}
 	facts.Turns = facts.HumanTurns + facts.AssistantTurns
+	facts.Started, facts.LastActivity = first.TS, first.TS
+	if !started.IsZero() {
+		facts.Started, facts.LastActivity = started.UTC().Format(recapStampLayout), last.UTC().Format(recapStampLayout)
+	}
 	return facts, dialogue, notRead, unwrapped
 }
 
@@ -348,7 +403,7 @@ func gitStatus(dir string) (status, note string) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "-c", "core.fsmonitor=false", "status", "--short", "--branch")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+	cmd.Env = append(withoutGitEnv(os.Environ()), "GIT_OPTIONAL_LOCKS=0")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -362,6 +417,19 @@ func gitStatus(dir string) (status, note string) {
 		return "", firstLine(msg)
 	}
 	return stdout.String(), ""
+}
+
+// withoutGitEnv drops every GIT_* variable: an inherited GIT_DIR or
+// GIT_WORK_TREE would make git report a different repository from the one the
+// session ran in, and a recap would state it as that session's.
+func withoutGitEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, "GIT_") {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 func firstLine(s string) string {
@@ -378,20 +446,34 @@ type pickedTurn struct {
 	shortened bool
 }
 
-// pickTurns keeps the first human turn, which says what the session was for,
-// and then the newest turns that fit budget bytes, which say where it ended up.
-// The newest turn is kept whatever the budget says: a recap with no last reply
-// has nothing to report. skipped is how many dialogue turns were left out, all
-// of them between the first request and the newest run.
+// recapTurnOverhead is what a turn's "[turn n of m · who · when]" line costs,
+// counted against the budget with its text.
+const recapTurnOverhead = 80
+
+// recapMinTurnChars is the least a turn is cut to, so a budget that cannot hold
+// the required turns still sends the start and the end of each.
+const recapMinTurnChars = 120
+
+// pickTurns sends, within budget bytes, the turns a recap cannot do without
+// and then as many of the newest turns as fit. The required ones are the first
+// request, which says what the session was for, the user's newest request,
+// which is what it is doing, and the newest turn, which is where it ended up.
+// They are cut to fit the budget rather than allowed past it, the shortest
+// keeping all it has. skipped is how many dialogue turns were left out.
 func pickTurns(dialogue []schema.Turn, budget int) (picked []pickedTurn, skipped int) {
 	if len(dialogue) == 0 {
 		return nil, 0
 	}
+	newest := len(dialogue) - 1
 	edge := map[int]bool{}
 	seen := map[schema.Author]bool{}
-	for i := len(dialogue) - 1; i >= 0; i-- {
+	lastHuman := -1
+	for i := newest; i >= 0; i-- {
 		if a := dialogue[i].Author; !seen[a] {
 			seen[a], edge[i] = true, true
+		}
+		if lastHuman < 0 && dialogue[i].Author == schema.AuthorHuman {
+			lastHuman = i
 		}
 	}
 	firstHuman := slices.IndexFunc(dialogue, func(t schema.Turn) bool {
@@ -403,36 +485,50 @@ func pickTurns(dialogue []schema.Turn, budget int) (picked []pickedTurn, skipped
 	if firstHuman >= 0 {
 		edge[firstHuman] = true
 	}
-	pick := func(i int) pickedTurn {
-		limit := recapTurnChars
+	capOf := func(i int) int {
 		if edge[i] {
-			limit = recapEdgeChars
+			return recapEdgeChars
 		}
-		text, cut := shorten(dialogue[i].Text, limit)
-		return pickedTurn{n: i + 1, turn: dialogue[i], text: text, shortened: cut}
+		return recapTurnChars
 	}
-	size := func(p pickedTurn) int { return len(p.text) + 80 }
+	want := func(i int) int { return min(len(dialogue[i].Text), capOf(i)) }
+
+	var required []int
+	for _, i := range []int{firstHuman, lastHuman, newest} {
+		if i >= 0 && !slices.Contains(required, i) {
+			required = append(required, i)
+		}
+	}
+	order := slices.Clone(required)
+	slices.SortFunc(order, func(a, b int) int { return cmp.Compare(want(a), want(b)) })
+	remaining := max(budget-len(required)*recapTurnOverhead, 0)
+	alloc := map[int]int{}
+	for k, i := range order {
+		share := remaining / (len(order) - k)
+		a := min(want(i), share)
+		alloc[i] = max(a, recapMinTurnChars)
+		remaining -= a
+	}
 
 	used := 0
-	var head pickedTurn
-	if firstHuman >= 0 {
-		head = pick(firstHuman)
-		used += size(head)
+	for _, i := range required {
+		text, cut := shorten(dialogue[i].Text, alloc[i])
+		picked = append(picked, pickedTurn{n: i + 1, turn: dialogue[i], text: text, shortened: cut})
+		used += len(text) + recapTurnOverhead
 	}
-	var tail []pickedTurn
-	for i := len(dialogue) - 1; i >= 0 && i != firstHuman; i-- {
-		p := pick(i)
-		if used+size(p) > budget && len(tail) > 0 {
+	stop := firstHuman
+	for i := newest; i > stop; i-- {
+		if slices.Contains(required, i) {
+			continue
+		}
+		text, cut := shorten(dialogue[i].Text, capOf(i))
+		if used+len(text)+recapTurnOverhead > budget {
 			break
 		}
-		used += size(p)
-		tail = append(tail, p)
+		used += len(text) + recapTurnOverhead
+		picked = append(picked, pickedTurn{n: i + 1, turn: dialogue[i], text: text, shortened: cut})
 	}
-	slices.Reverse(tail)
-	if firstHuman >= 0 {
-		picked = append(picked, head)
-	}
-	picked = append(picked, tail...)
+	slices.SortFunc(picked, func(a, b pickedTurn) int { return cmp.Compare(a.n, b.n) })
 	return picked, len(dialogue) - len(picked)
 }
 
@@ -576,7 +672,7 @@ func recapArgv(flagVal, envVal string) ([]string, error) {
 	}
 	argv, err := splitCommand(spec)
 	if err != nil {
-		return nil, fperr.New(fperr.ArgError, "cannot read the model command %q: %v", spec, err)
+		return nil, fperr.New(fperr.ArgError, "cannot read the model command: %v", err)
 	}
 	if len(argv) == 0 {
 		return nil, fperr.New(fperr.ArgError, "the model command is empty")
@@ -595,6 +691,21 @@ func displayCmd(argv []string) string {
 		}
 	}
 	return strings.Join(parts, " ")
+}
+
+// modelCommandLabel is the command as the output names it. The default is
+// ours, so it is shown whole; an override may carry a token or key in its
+// arguments, so only the program and the number of arguments are shown.
+func modelCommandLabel(argv []string, isDefault bool) string {
+	if isDefault || len(argv) <= 1 {
+		return displayCmd(argv)
+	}
+	n := len(argv) - 1
+	noun := "arguments"
+	if n == 1 {
+		noun = "argument"
+	}
+	return fmt.Sprintf("%s (%d %s hidden)", displayCmd(argv[:1]), n, noun)
 }
 
 // splitCommand splits on whitespace, honouring single and double quotes and a
@@ -649,7 +760,7 @@ func splitCommand(s string) ([]string, error) {
 type modelAnswer struct {
 	text     string
 	reported bool
-	cost     float64
+	cost     *float64
 	in, out  int
 }
 
@@ -667,8 +778,8 @@ func runModel(argv []string, prompt string, timeout time.Duration, isolate bool)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, argv[1:]...)
 	cmd.Stdin = strings.NewReader(prompt)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
 	cmd.WaitDelay = 2 * time.Second
 	if isolate {
 		cmd.Dir = os.TempDir()
@@ -677,24 +788,17 @@ func runModel(argv []string, prompt string, timeout time.Duration, isolate bool)
 		if ctx.Err() != nil {
 			return modelAnswer{}, fperr.New(fperr.ModelFailed, "%s did not answer within %s (--timeout)", argv[0], timeout)
 		}
-		why := err.Error()
-		if msg := firstLine(stderr.String()); msg != "" {
-			why += ": " + msg
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() >= 0 {
+			return modelAnswer{}, fperr.New(fperr.ModelFailed, "%s exited with status %d", argv[0], exit.ExitCode())
 		}
-		return modelAnswer{}, fperr.New(fperr.ModelFailed, "%s failed: %s", argv[0], clip(why, 300))
+		return modelAnswer{}, fperr.New(fperr.ModelFailed, "%s could not be run to completion", argv[0])
 	}
 	ans, perr := parseModelOutput(stdout.Bytes())
 	if perr != nil {
 		return modelAnswer{}, fperr.New(fperr.ModelFailed, "%s: %v", argv[0], perr)
 	}
 	return ans, nil
-}
-
-func clip(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }
 
 // parseModelOutput accepts either shape a model command can print: plain text,
@@ -704,13 +808,16 @@ func parseModelOutput(b []byte) (modelAnswer, error) {
 	s := strings.TrimSpace(string(b))
 	if strings.HasPrefix(s, "{") && gjson.Valid(s) {
 		r := gjson.Parse(s)
+		// Its text is not repeated: an error envelope can quote the prompt back,
+		// and the prompt is the transcript.
+		if r.Get("is_error").Bool() {
+			return modelAnswer{}, errors.New("reported an error")
+		}
 		if res := r.Get("result"); res.Type == gjson.String {
-			if r.Get("is_error").Bool() {
-				return modelAnswer{}, fmt.Errorf("reported an error: %s", clip(firstLine(res.String()), 300))
-			}
 			ans := modelAnswer{text: strings.TrimSpace(res.String())}
 			if cost := r.Get("total_cost_usd"); cost.Exists() {
-				ans.reported, ans.cost = true, cost.Float()
+				c := cost.Float()
+				ans.reported, ans.cost = true, &c
 			}
 			u := r.Get("usage")
 			ans.in = int(u.Get("input_tokens").Int() + u.Get("cache_creation_input_tokens").Int() + u.Get("cache_read_input_tokens").Int())
@@ -733,7 +840,7 @@ func parseModelOutput(b []byte) (modelAnswer, error) {
 // recapCoverage is the footer: the standard archive lines, then what this verb
 // alone can say — which turns the model saw, what was left unread, the command
 // and what it reported spending.
-func recapCoverage(c *corpus, v render.Recap, sc *render.Scope) render.Coverage {
+func recapCoverage(c *corpus, v render.Recap, pick string) render.Coverage {
 	cov := render.Coverage{
 		Sessions:         1,
 		SessionsSearched: 1,
@@ -752,11 +859,18 @@ func recapCoverage(c *corpus, v render.Recap, sc *render.Scope) render.Coverage 
 		RefreshedAgo:     c.refreshedAgo,
 	}
 	r := v.Read
-	if r.TurnsSkipped > 0 {
+	failed := v.NarrativeError != ""
+	if failed {
+		cov.TurnsSearched = 0
+	}
+	switch {
+	case failed:
+		cov.Notes = append(cov.Notes, fmt.Sprintf("no turns were read by a model: the call failed, and %d of %d turns had been picked to send", r.TurnsSent, r.TurnsTotal))
+	case r.TurnsSkipped > 0:
 		cov.Limits = append(cov.Limits, render.Limit{Flag: "--input-budget", What: "turns", Shown: r.TurnsSent, Total: r.TurnsTotal})
-		cov.Notes = append(cov.Notes, fmt.Sprintf("the model saw the first request and the newest %d turns; %d earlier turns in between were skipped",
-			r.TurnsSent-1, r.TurnsSkipped))
-	} else {
+		cov.Notes = append(cov.Notes, fmt.Sprintf("the model saw %d of %d turns: the first request, the user's newest request and the newest turns; %d in between were skipped",
+			r.TurnsSent, r.TurnsTotal, r.TurnsSkipped))
+	default:
 		cov.Notes = append(cov.Notes, fmt.Sprintf("the model saw all %d turns", r.TurnsTotal))
 	}
 	if r.Shortened > 0 {
@@ -771,8 +885,8 @@ func recapCoverage(c *corpus, v render.Recap, sc *render.Scope) render.Coverage 
 	if n := strings.Count(strings.TrimRight(v.Facts.GitStatus, "\n"), "\n") + 1; v.Facts.GitStatus != "" && n > render.RecapGitLines {
 		cov.Notes = append(cov.Notes, fmt.Sprintf("git status is shown for %d of its %d lines; --json carries all of it", render.RecapGitLines, n))
 	}
-	if sc != nil {
-		cov.Notes = append(cov.Notes, "session chosen as the newest "+scopeWords(*sc)+" other than this one")
+	if pick != "" {
+		cov.Notes = append(cov.Notes, pick)
 	}
 	if v.Facts.GitStatus != "" {
 		cov.Notes = append(cov.Notes, "git status was read live from "+v.Facts.Checkout)
@@ -796,5 +910,8 @@ func modelLine(m render.RecapModel, failed bool) string {
 	if m.InputTokens > 0 || m.OutputTokens > 0 {
 		line += fmt.Sprintf(" · %d tokens in, %d out", m.InputTokens, m.OutputTokens)
 	}
-	return line + fmt.Sprintf(" · $%.4f", m.CostUSD)
+	if m.CostUSD == nil {
+		return line + " · cost unknown"
+	}
+	return line + fmt.Sprintf(" · $%.4f", *m.CostUSD)
 }

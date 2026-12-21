@@ -66,16 +66,15 @@ type RecapRead struct {
 }
 
 // RecapModel is the command that wrote the narrative and what it reported.
-// Cost and token fields are zero when the command reported none, and Reported
-// says which of the two it was: a free model and a silent one are different
-// answers.
+// CostUSD is nil when the command reported no price: a free model and a silent
+// one are different answers, and an absent price must not print as $0.
 type RecapModel struct {
-	Command      string  `json:"command"`
-	Reported     bool    `json:"usage_reported"`
-	CostUSD      float64 `json:"cost_usd,omitempty"`
-	InputTokens  int     `json:"input_tokens,omitempty"`
-	OutputTokens int     `json:"output_tokens,omitempty"`
-	ElapsedMS    int64   `json:"elapsed_ms,omitempty"`
+	Command      string   `json:"command"`
+	Reported     bool     `json:"usage_reported"`
+	CostUSD      *float64 `json:"cost_usd,omitempty"`
+	InputTokens  int      `json:"input_tokens,omitempty"`
+	OutputTokens int      `json:"output_tokens,omitempty"`
+	ElapsedMS    int64    `json:"elapsed_ms,omitempty"`
 }
 
 // Recap is the whole result of `recall recap`.

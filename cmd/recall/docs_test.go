@@ -95,3 +95,48 @@ func dedupe(in []string) []string {
 	}
 	return out
 }
+
+// privacyClaims are the places that tell a reader nothing leaves the machine.
+// `recall recap` pipes session excerpts to a model command, so each must carry
+// that exception beside the claim: a promise a reader can only break by running
+// a verb has to name the verb where the promise is made.
+var privacyClaims = []struct{ file, claim string }{
+	{"../../SECURITY.md", "makes no network calls"},
+	{"../../README.md", "no network request of any kind"},
+	{"../../site/src/content/docs.md", "no network request of any kind"},
+	{"../../site/src/content/docs.md", "Does recall send my conversations anywhere?"},
+	{"../../site/src/pages/index.astro", "Anything about your history, sent"},
+	{"../../site/src/pages/index.astro", "Searches stay local"},
+	{"../../site/src/pages/index.astro", "Sent by a search"},
+	{"../../site/src/layouts/Base.astro", "no upload"},
+}
+
+func TestEveryNoUploadClaimNamesTheRecapException(t *testing.T) {
+	const reach = 1000
+	for _, c := range privacyClaims {
+		b, err := os.ReadFile(filepath.FromSlash(c.file))
+		if err != nil {
+			t.Fatalf("cannot read %s: %v", c.file, err)
+		}
+		text := string(b)
+		at := strings.Index(text, c.claim)
+		if at < 0 {
+			t.Errorf("%s no longer contains %q: update privacyClaims with the claim's new wording", c.file, c.claim)
+			continue
+		}
+		end := min(len(text), at+len(c.claim)+reach)
+		if !strings.Contains(text[at:end], "recap") {
+			t.Errorf("%s: %q is not followed within %d bytes by the exception for recall recap", c.file, c.claim, reach)
+		}
+	}
+
+	page, err := os.ReadFile(filepath.FromSlash(docsPage))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, how := range []string{"--model-cmd", "RECALL_RECAP_CMD"} {
+		if !strings.Contains(string(page), how) {
+			t.Errorf("the docs page does not say %s turns recap's upload off", how)
+		}
+	}
+}
