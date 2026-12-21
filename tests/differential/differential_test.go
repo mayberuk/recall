@@ -93,6 +93,14 @@ var expectedDeltas = []struct {
 			"Code's, so the banner's claim about which agent it reads had to change to match.",
 	},
 	{
+		name: "guide",
+		from: "  when did this come up           recall when <query>\n",
+		to: "  when did this come up           recall when <query>\n" +
+			"  where did that session stand    recall recap [session]   (spends model tokens)\n",
+		reason: "recall recap is a new verb, and the guide's which-command table is where a caller " +
+			"looks for one before its first query.",
+	},
+	{
 		name: "common term, budget",
 		from: "── showing 10 of 15 sessions (--limit)",
 		to:   "── showing 10 of 15 sessions (--limit, --budget)",

@@ -47,6 +47,7 @@ WHICH COMMAND
   what did we conclude            recall turns <query>        the passages themselves
                                   recall show <session> <q>   that session, in context
   when did this come up           recall when <query>
+  where did that session stand    recall recap [session]   (spends model tokens)
   have I hit this before          recall find <query> --all
   is the archive healthy          recall doctor
 

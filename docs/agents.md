@@ -11,6 +11,12 @@ recall's own source, you want [AGENTS.md](../AGENTS.md) instead.
   prints the valid ones), `3` the archive could not be read, `4` the answer was refused for
   being over `--max-bytes`, `5` the archive write failed, `6` a required external tool was
   missing, `7` anything else. Every non-zero exit also prints `ERROR_CODE=<slug>` on stderr.
+- `recall recap [session]` answers "where did that session leave off" with facts read from the
+  store and the checkout, then a narrative a small model wrote. It runs `claude -p --model haiku`
+  (or `--model-cmd` / `$RECALL_RECAP_CMD`), so it spends tokens; it is not an MCP tool. Take state
+  (branch, git status, turn counts, times) from the facts, never from the narrative, and read the
+  footer for which turns the model saw. If the model command is missing or fails, the facts still
+  print and the exit is `6` or `7`.
 - `--format jsonl` emits one JSON object per match plus a trailing coverage record, for a caller
   that wants to parse rather than read. `--json` emits a single object with the same information
   plus fields the text form only summarizes.

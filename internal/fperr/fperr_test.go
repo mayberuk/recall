@@ -52,6 +52,7 @@ func TestSlugsAreStableAndDistinct(t *testing.T) {
 		OutputTooLarge:    "output_too_large",
 		AtomicWriteFailed: "atomic_write_failed",
 		ToolMissing:       "tool_missing",
+		ModelFailed:       "model_failed",
 		Internal:          "internal_error",
 	}
 	seen := map[string]bool{}

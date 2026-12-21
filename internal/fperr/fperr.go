@@ -41,6 +41,10 @@ const (
 
 	ToolMissing Code = "tool_missing"
 
+	// ModelFailed is an external model command that ran and did not produce an
+	// answer: a non-zero exit, a timeout, or nothing on stdout.
+	ModelFailed Code = "model_failed"
+
 	// Internal is the code for a failure recall did not classify. It exists so an
 	// unexpected error still ends in a parseable ERROR_CODE line rather than
 	// being mislabelled as one of the specific classes above.

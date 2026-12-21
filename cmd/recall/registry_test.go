@@ -145,6 +145,7 @@ func TestVerbErrorMapsToExitCode(t *testing.T) {
 		{"output too large", fperr.New(fperr.OutputTooLarge, "refusing 3 MB"), 4},
 		{"write failed", fperr.New(fperr.AtomicWriteFailed, "cannot rename"), 5},
 		{"tool missing", fperr.New(fperr.ToolMissing, "git not found"), 6},
+		{"model failed", fperr.New(fperr.ModelFailed, "model printed nothing"), 7},
 		{"unclassified", errors.New("something else"), 7},
 		{"explicit exit wins", fperr.WithExit(fperr.BadArchive, 42, "checksum"), 42},
 	}

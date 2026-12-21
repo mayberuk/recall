@@ -7,8 +7,12 @@ compressed archive under `~/.local/share/recall/`. Three facts bound what can go
 
 - **It reads local transcripts, nothing else.** The only input is what Claude Code already wrote
   to disk on this machine during ordinary use.
-- **It makes no network calls, ever.** Nothing it does can exfiltrate transcript content; there
-  is no vendor in the loop beyond what already received that content during the session itself.
+- **It makes no network calls, with one exception you trigger.** Searching, showing and every other
+  verb read local files only. `recall recap` pipes excerpts of one session (its first request and
+  its newest turns, up to `--input-budget`) to a model command, by default `claude -p --model haiku`,
+  and that command sends them to its provider. recall itself opens no connection. Do not run
+  `recap`, or point `--model-cmd` or `RECALL_RECAP_CMD` at a model on your machine, and no
+  transcript content leaves.
 - **It never writes to the session store.** `~/.claude/projects/` is read-only from `recall`'s
   point of view: it is the sole copy of the corpus, and a bug that corrupted it would be
   unrecoverable. All writes go to `recall`'s own archive directory.

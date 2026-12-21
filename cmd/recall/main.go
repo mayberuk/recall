@@ -136,6 +136,8 @@ func exitFor(c fperr.Code) int {
 		return 5
 	case fperr.ToolMissing:
 		return 6
+	case fperr.ModelFailed:
+		return 7
 	default:
 		return 7
 	}
