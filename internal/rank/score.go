@@ -20,6 +20,9 @@ const (
 	systemWeight = 0.25 // machine text injected into the session, not said in it
 	insideWeight = 0.30 // the term sits inside a longer word: "no" in "know"
 	prefixWeight = 0.85 // the term starts a word: "wallet" in "wallets"
+	// A tool call that only searched for the query. Low enough that the call
+	// which ran it wins until it is some 36 KB long.
+	searchWeight = 0.10
 )
 
 // Score is a query's concentration in a session: matched turns over

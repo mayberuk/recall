@@ -155,6 +155,8 @@ type shard struct {
 	scanned  int
 	sessions map[string]*sessionState
 
+	regions []region
+
 	work
 }
 
@@ -334,6 +336,10 @@ func (s *search) scan(sh *shard, block int, b *buffers, best *atomic.Int64) {
 		if s.q.PerTurn {
 			if match := walk.summary(); match.Count > 0 {
 				match.Terms = found
+				if turn.Tier == schema.TierInvocation {
+					sh.regions = searchRegions(turn.Text, sh.regions)
+					match.SearchOnly = onlyInside(m.spansOf(b.folded, rawBytes(turn.Text)), sh.regions)
+				}
 				into.Add(block, turn, b.batch.At[i], match)
 			}
 			continue

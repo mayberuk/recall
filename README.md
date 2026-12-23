@@ -114,6 +114,7 @@ Paste this to any agent with shell access:
 |---|---|
 | Which session was that? | `recall find <query>` |
 | What did we conclude, and why? | `recall turns <query>` · `recall show <session>` |
+| What was the command I ran? | `recall turns <words> --tools` (calls that merely searched for it rank lower) |
 | What did I type, in one session or one morning? | `recall turns --session <id> --mine` · `recall turns --mine --since 2026-08-01T09:00 --until 2026-08-01T12:00` |
 | When did this first come up? | `recall when <query>` |
 | Have I hit this before, anywhere? | `recall find <query> --all` |

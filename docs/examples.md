@@ -47,7 +47,8 @@ HOW A QUERY IS READ
 
 WHAT IS SEARCHED, AND WHAT IS NOT
   Conversation only, by default. Tool output is 58% of the store and is only
-  searched with --results; tool command lines with --tools.
+  searched with --results; tool command lines with --tools, where a call that
+  merely searched ranks lower.
   Only the repo you are in, across all its checkouts. --all reaches the machine.
   Your own session and recall's own past output are excluded, because both
   answer the question with itself. --include-self and --include-recall undo that.
@@ -67,7 +68,6 @@ CONTEXT COST
   --limit N          sessions shown (default 10)
   --budget 2000      shape the answer down to roughly that many tokens
   --max-bytes N      refuse above N bytes (default 65536)
-  Every answer ends with its own size and rough token count.
 
 MACHINE FORMS
   --json             one object: everything the text form shows, and more

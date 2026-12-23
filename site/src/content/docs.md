@@ -71,6 +71,12 @@ The passages themselves, ranked across every session at once rather than session
 it when you want the answer, not the session that holds it. A turn's own worth leads the ranking;
 the session's concentration breaks ties.
 
+To find a command you once ran, add `--tools`. A tool call whose every match sits inside a search
+(`rg`, `grep`, `ag`, `ack`, `ast-grep`, `git grep`, `git log -S/-G/--grep`, `find -name`, `recall`,
+or an agent's own search tools) ranks below a call that ran the command. Nothing is hidden and no
+count changes. Each segment of a chained command is judged alone, so `gh pr create | grep url` still
+counts as running `gh pr create`.
+
 ```
 recall turns "why did we pick bitrise"
 recall turns agvtool --all --limit 3
@@ -234,7 +240,7 @@ output stored twice and thinking-block signatures.
 | Flag | Adds |
 |---|---|
 | `--results` | tool output |
-| `--tools` | tool invocation lines |
+| `--tools` | tool invocation lines; a call that only searched for your words ranks below the one that ran them |
 | `--all` | every repo on the machine, not just this one |
 | `--include-self` | the session asking the question |
 | `--include-recall` | recall's own recorded commands and output |

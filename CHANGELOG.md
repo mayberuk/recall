@@ -11,6 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`recall turns` with no query lists turns in time order**, oldest first, filtered by `--session`,
   `--since`, `--until`, `--mine` and the other narrowing flags, with `--skip` for the next page. MCP
   `recall_turns` no longer requires `query`.
+- **The command you ran ranks above searches for it.** With `--tools`, a tool call whose every
+  match sits inside a search (`rg`, `grep`, `git log -S`, `find -name`, `recall`, the Grep and Glob
+  tools and the like) ranks lower. Nothing is hidden and no count changes.
 - **`--since` and `--until` take a time of day** (`2026-08-01T09:30`, UTC) and ages in minutes
   (`45min`).
 

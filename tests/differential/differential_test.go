@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -90,6 +91,19 @@ var expectedDeltas = []struct {
 		from:   "  --since 2w --until 3d      also 12h, 2026-08-01\n",
 		to:     "  --since 2w --until 3d      also 12h, 45min, 2026-08-01, 2026-08-01T09:30 (UTC)\n",
 		reason: "--since and --until take minutes and a time of day.",
+	},
+	{
+		name: "guide",
+		from: "  searched with --results; tool command lines with --tools.\n",
+		to: "  searched with --results; tool command lines with --tools, where a call that\n" +
+			"  merely searched ranks lower.\n",
+		reason: "a tool call that only searched for the words now ranks below one that ran them.",
+	},
+	{
+		name:   "guide",
+		from:   "  Every answer ends with its own size and rough token count.\n",
+		to:     "",
+		reason: "dropped to keep the guide under 4 KB; every answer shows that footer itself.",
 	},
 	{
 		name: "guide",
@@ -267,6 +281,10 @@ type battery struct {
 	name string
 	args []string
 
+	// anyOrder compares stdout's lines as a set. It is for a query whose ranking
+	// changed on purpose but whose sessions and counts must not have.
+	anyOrder bool
+
 	// dir, when set, overrides the working directory. A search's scope is the
 	// repo the process stands in, so the directory is part of the query.
 	dir string
@@ -337,7 +355,8 @@ func cases(p *pair) []battery {
 		// anchored path would go unexercised and a battery-wide pass would mean
 		// nothing about it.
 		{name: "term anchored past its first byte", args: []string{"find", "timeout", "--all"}},
-		{name: "term anchored past its first byte, every tier", args: []string{"find", "timeout", "--all", "--results", "--tools"}},
+		// The corpus runs `rg <words>`, and a call that only searched now ranks lower.
+		{name: "term anchored past its first byte, every tier", args: []string{"find", "timeout", "--all", "--results", "--tools", "--brief", "--limit", "100"}, anyOrder: true},
 		{name: "two anchored terms", args: []string{"find", "timeout worker", "--all", "--all-terms"}},
 		{name: "anchored term as a phrase", args: []string{"find", `"worker timeout"`, "--all"}},
 		{name: "anchored term excluded", args: []string{"find", "worker", "--all", "--not", "timeout"}},
@@ -345,7 +364,8 @@ func cases(p *pair) []battery {
 		{name: "anchored term, turns", args: []string{"turns", "timeout", "--all", "--limit", "3"}},
 
 		{name: "common term, many hits per turn", args: []string{"find", "value", "--all"}},
-		{name: "common term, every tier", args: []string{"find", "value", "--all", "--results", "--tools"}},
+		// The corpus runs `rg <words>`, and a call that only searched now ranks lower.
+		{name: "common term, every tier", args: []string{"find", "value", "--all", "--results", "--tools", "--brief", "--limit", "100"}, anyOrder: true},
 		{name: "common term, stem expanded", args: []string{"find", "values", "--all"}},
 		{name: "common term, exact so the stem does not apply", args: []string{"find", "values", "--all", "--exact"}},
 		{name: "three common terms", args: []string{"find", "value return path", "--all"}},
@@ -387,6 +407,12 @@ func cases(p *pair) []battery {
 	}
 }
 
+func sortedLines(s string) string {
+	lines := strings.Split(s, "\n")
+	slices.Sort(lines)
+	return strings.Join(lines, "\n")
+}
+
 // TestOutputIsByteIdenticalToTheBaseline is the gate every optimization passes
 // before it merges.
 func TestOutputIsByteIdenticalToTheBaseline(t *testing.T) {
@@ -409,6 +435,9 @@ func TestOutputIsByteIdenticalToTheBaseline(t *testing.T) {
 				base.stdout = footerSize.ReplaceAllString(base.stdout, sizePlaceholder)
 			}
 			base.stdout = applyExpectedDeltas(t, c.name, base.stdout)
+			if c.anyOrder {
+				base.stdout, head.stdout = sortedLines(base.stdout), sortedLines(head.stdout)
+			}
 			if base.equal(head) {
 				return
 			}
