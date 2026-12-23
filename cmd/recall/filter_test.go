@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mayberuk/recall/internal/render"
 	"github.com/mayberuk/recall/internal/schema"
 )
 
@@ -119,6 +120,25 @@ func TestTheCallingSessionIsExcludedAndCounted(t *testing.T) {
 	}
 	if got := f.snapshot().narrowings(); len(got) != 1 {
 		t.Errorf("narrowings %v, want one line naming --include-self", got)
+	}
+}
+
+// A miss reads the corpus again for words close to the query, and the wider probe
+// reads the whole machine. Neither may add to what the footer says was skipped.
+func TestSkippedTurnsAreCountedOnceOnASearchThatFindsNothing(t *testing.T) {
+	said := func(session, repo, text string) schema.Turn {
+		return schema.Turn{Session: session, Repo: repo, UUID: session + text, Tier: schema.TierConversation, Text: text}
+	}
+	c := corpusOf(render.Scope{Repo: "front"},
+		said("mine", "front", "apple"), said("mine", "front", "berry"), said("mine", "back", "plum"), said("other", "front", "pear"))
+	f := &searchFlags{filter: filter{self: "mine"}, Limit: 10}
+	s := searchIn(t, c, "zzzzz qqqqq", f)
+	elsewhereOf(t, c, "zzzzz qqqqq", f)
+	if s.skipped.self != 2 {
+		t.Errorf("%d turns of the caller's session skipped, want the 2 in this repo", s.skipped.self)
+	}
+	if got := f.filter.snapshot().self; got != 2 {
+		t.Errorf("the wider probe raised the count to %d", got)
 	}
 }
 

@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/mayberuk/recall/internal/fixtures"
-	"github.com/mayberuk/recall/internal/rank"
 	"github.com/mayberuk/recall/internal/render"
 	"github.com/mayberuk/recall/internal/schema"
 )
@@ -264,20 +263,16 @@ func repoTurn(session, repo, text string) schema.Turn {
 // Reporting nothing found when the thing is present in another checkout is the
 // failure this whole tool exists to invert.
 func TestARelaxedRepoScopedAnswerSaysWhenTheMachineCarriesMore(t *testing.T) {
-	c := &corpus{
-		tiers: []schema.Tier{schema.TierConversation},
-		turns: []schema.Turn{
-			repoTurn("a", "example/repo-a", "the wallet migration thread"),
-			repoTurn("b", "example/repo-b", "the wallet and zebra decision, together"),
-		},
-	}
+	c := corpusOf(render.Scope{Repo: "example/repo-a"},
+		repoTurn("a", "example/repo-a", "the wallet migration thread"),
+		repoTurn("b", "example/repo-b", "the wallet and zebra decision, together"),
+	)
 	f := newSearchFlags()
-	f.Repo = "example/repo-a"
 	if err := f.buildFilter(now); err != nil {
 		t.Fatalf("buildFilter: %v", err)
 	}
 
-	s := c.search("wallet zebra", f, rank.Concentration)
+	s := searchIn(t, c, "wallet zebra", f)
 	if len(s.ranked.Sessions) == 0 {
 		t.Fatal("the repo-scoped search returned nothing, so this is the old bare-zero path, not the one under test")
 	}
@@ -297,19 +292,15 @@ func TestARelaxedRepoScopedAnswerSaysWhenTheMachineCarriesMore(t *testing.T) {
 }
 
 func TestNoElsewhereNoteWhenThisRepoAnswersAsWellAsAnyOther(t *testing.T) {
-	c := &corpus{
-		tiers: []schema.Tier{schema.TierConversation},
-		turns: []schema.Turn{
-			repoTurn("a", "example/repo-a", "the wallet migration thread"),
-			repoTurn("b", "example/repo-b", "the wallet thread again"),
-		},
-	}
+	c := corpusOf(render.Scope{Repo: "example/repo-a"},
+		repoTurn("a", "example/repo-a", "the wallet migration thread"),
+		repoTurn("b", "example/repo-b", "the wallet thread again"),
+	)
 	f := newSearchFlags()
-	f.Repo = "example/repo-a"
 	if err := f.buildFilter(now); err != nil {
 		t.Fatalf("buildFilter: %v", err)
 	}
-	s := c.search("wallet zebra", f, rank.Concentration)
+	s := searchIn(t, c, "wallet zebra", f)
 	if notes := s.notes; len(notes) != 0 {
 		t.Errorf("notes %v, want none — no other repo carries more of the query", notes)
 	}

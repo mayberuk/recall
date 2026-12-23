@@ -9,7 +9,6 @@ import (
 
 	"github.com/mayberuk/recall/internal/fixtures"
 	"github.com/mayberuk/recall/internal/fperr"
-	"github.com/mayberuk/recall/internal/rank"
 	"github.com/mayberuk/recall/internal/render"
 	"github.com/mayberuk/recall/internal/scan"
 	"github.com/mayberuk/recall/internal/schema"
@@ -125,29 +124,22 @@ func TestKnownTierCoversTheThreeSearchedTiers(t *testing.T) {
 	}
 }
 
-// TestUnknownTiersNamesWhatThisBuildDoesNotRecognise is the silent-gap
-// detector: a tier this build cannot search still gets loaded, and the
-// coverage line has to say so rather than let it read as fully searched.
-func TestUnknownTiersNamesWhatThisBuildDoesNotRecognise(t *testing.T) {
-	turns := []schema.Turn{
-		{Tier: schema.TierConversation},
-		{Tier: schema.Tier("future-tier")},
-		{Tier: schema.Tier("another-future-tier")},
-		{Tier: schema.Tier("future-tier")},
-	}
-	got := unknownTiers(turns)
-	want := []string{"another-future-tier", "future-tier"}
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
-		t.Errorf("unknownTiers = %v, want %v", got, want)
+// A tier this build cannot search still gets read, and the coverage line has to
+// say so rather than let it pass as fully searched.
+func TestTheCoverageLineNamesATierThatWasReadAndNotSearched(t *testing.T) {
+	c := corpusOf(everyRepo, schema.Turn{Session: "s", UUID: "u", Tier: schema.TierConversation, Text: "agvtool"})
+	c.view = futureTurns{heldTurns{}}
+	f := newSearchFlags()
+	s := searchIn(t, c, "agvtool", f)
+	lines := strings.Join(c.coverageOf(s.scan, f, s.skipped, nil).Lines(), "\n")
+	if !strings.Contains(lines, "(another-future-tier, future-tier)") {
+		t.Errorf("the coverage lines do not name the tiers this build does not know:\n%s", lines)
 	}
 }
 
-func TestUnknownTiersIsEmptyWhenEveryTierIsKnown(t *testing.T) {
-	turns := []schema.Turn{{Tier: schema.TierConversation}, {Tier: schema.TierResult}}
-	if got := unknownTiers(turns); len(got) != 0 {
-		t.Errorf("unknownTiers = %v, want none", got)
-	}
-}
+type futureTurns struct{ heldTurns }
+
+func (futureTurns) Unknown() []string { return []string{"another-future-tier", "future-tier"} }
 
 // TestScopeOfFallsBackToMachineWideOutsideAnyRepo is the decision from the
 // doc comment: a cwd that resolves to no repo identity would otherwise scope
@@ -173,11 +165,11 @@ func TestScopeOfHonoursAnExplicitRepoFlag(t *testing.T) {
 // TestElsewhereReturnsNearbyTermsOnAMachineWideMiss is the terms-nearby
 // survey's entry point when even the wider probe found nothing.
 func TestElsewhereReturnsNearbyTermsOnAMachineWideMiss(t *testing.T) {
-	c := &corpus{turns: []schema.Turn{
-		{Session: "s1", Repo: "acme/mobile", Tier: schema.TierConversation, Text: "nothing relevant here"},
-	}}
+	c := corpusOf(render.Scope{Repo: "acme/tooling"},
+		schema.Turn{Session: "s1", Repo: "acme/mobile", Tier: schema.TierConversation, Text: "nothing relevant here"},
+	)
 	f := newSearchFlags()
-	elsewhere, terms := c.elsewhere("zzzznomatch", f, render.Scope{Repo: "acme/tooling"})
+	elsewhere, terms := elsewhereOf(t, c, "zzzznomatch", f)
 	if elsewhere != nil {
 		t.Errorf("elsewhere = %v, want nil on a machine-wide miss", elsewhere)
 	}
@@ -188,14 +180,14 @@ func TestElsewhereReturnsNearbyTermsOnAMachineWideMiss(t *testing.T) {
 // depends on: hits inside the searched repo do not count as "elsewhere", and
 // hits outside it are grouped per repo with a deduplicated session count.
 func TestElsewhereGroupsHitsByRepoAndExcludesTheScopedOne(t *testing.T) {
-	c := &corpus{turns: []schema.Turn{
+	c := corpusOf(render.Scope{Repo: "acme/tooling"}, []schema.Turn{
 		{Session: "in-scope", UUID: "u0", Repo: "acme/tooling", Tier: schema.TierConversation, Text: "agvtool lives here too"},
 		{Session: "s1", UUID: "u1", Repo: "acme/mobile", Tier: schema.TierConversation, Text: "ran agvtool today"},
 		{Session: "s1", UUID: "u2", Repo: "acme/mobile", Tier: schema.TierConversation, Text: "agvtool again"},
 		{Session: "s2", UUID: "u3", Repo: "acme/mobile", Tier: schema.TierConversation, Text: "agvtool once more"},
-	}}
+	}...)
 	f := newSearchFlags()
-	elsewhere, terms := c.elsewhere("agvtool", f, render.Scope{Repo: "acme/tooling"})
+	elsewhere, terms := elsewhereOf(t, c, "agvtool", f)
 	if terms != nil {
 		t.Errorf("terms = %v, want nil when hits were found", terms)
 	}
@@ -322,18 +314,14 @@ func (failingLined) JSONL() ([]byte, error) { return nil, errors.New("boom") }
 // command, one scan.Search call, so the corpus's running total is exactly
 // what that one scan reported — nothing summed, nothing dropped.
 func TestSearchAccumulatesBytesAndTurnsFromItsOwnScan(t *testing.T) {
-	c := &corpus{
-		turns: []schema.Turn{
-			{Session: "s1", UUID: "u1", Repo: "acme/mobile", Tier: schema.TierConversation, Text: "agvtool ran here"},
-		},
-		tiers: []schema.Tier{schema.TierConversation},
-	}
+	c := corpusOf(everyRepo,
+		schema.Turn{Session: "s1", UUID: "u1", Repo: "acme/mobile", Tier: schema.TierConversation, Text: "agvtool ran here"},
+	)
 	f := newSearchFlags()
-	f.All = true // bypass this test process's own real git scope, which would filter every synthetic turn out
 	if err := f.check(); err != nil {
 		t.Fatalf("check: %v", err)
 	}
-	s := c.search("agvtool", f, rank.Concentration)
+	s := searchIn(t, c, "agvtool", f)
 
 	if s.scan.BytesScanned == 0 || s.scan.TurnsScanned == 0 {
 		t.Fatalf("scan = %+v, want a real scan over the one turn, not a vacuous zero", s.scan)
@@ -354,21 +342,19 @@ func TestSearchAccumulatesBytesAndTurnsFromItsOwnScan(t *testing.T) {
 // match, so betterElsewhere re-probes the whole corpus, and the footer has to
 // report both passes' bytes rather than the scoped pass alone.
 func TestRelaxedRepoScopedSearchSumsBytesAndPassesAcrossTheWiderProbe(t *testing.T) {
-	c := &corpus{
-		turns: []schema.Turn{
-			{Session: "s-scoped", UUID: "u1", Repo: "acme/scoped", Tier: schema.TierConversation,
-				Text: "alpha shows up here on its own"},
-			{Session: "s-wider", UUID: "u2", Repo: "acme/wider", Tier: schema.TierConversation,
-				Text: "alpha and beta both show up here"},
-		},
-		tiers: []schema.Tier{schema.TierConversation},
+	turns := []schema.Turn{
+		{Session: "s-scoped", UUID: "u1", Repo: "acme/scoped", Tier: schema.TierConversation,
+			Text: "alpha shows up here on its own"},
+		{Session: "s-wider", UUID: "u2", Repo: "acme/wider", Tier: schema.TierConversation,
+			Text: "alpha and beta both show up here"},
 	}
+	c := corpusOf(render.Scope{Repo: "acme/scoped"}, turns...)
 	f := newSearchFlags()
 	f.Repo = "acme/scoped"
 	if err := f.check(); err != nil {
 		t.Fatalf("check: %v", err)
 	}
-	s := c.search("alpha beta", f, rank.Concentration)
+	s := searchIn(t, c, "alpha beta", f)
 
 	if !s.scan.Match.Relaxed() {
 		t.Fatalf("Match = %+v, want a relaxed partial match to exercise betterElsewhere", s.scan.Match)
@@ -380,7 +366,7 @@ func TestRelaxedRepoScopedSearchSumsBytesAndPassesAcrossTheWiderProbe(t *testing
 	// betterElsewhere's own probe result never reaches the caller, so observe it
 	// independently with the same query betterElsewhere issues (see search.go), rather
 	// than trusting c.work — the accumulator under test — to report its own inputs back.
-	wide := scan.Search(c.turns, scan.Query{
+	wide := scan.Search(turns, scan.Query{
 		Text:       "alpha beta",
 		Tiers:      c.tiers,
 		Exact:      f.Exact,
@@ -411,13 +397,12 @@ func TestATypoIsCorrectedAndTheCoverageFooterSaysSo(t *testing.T) {
 	}
 	const line = "── no turn carries settlemint; searched settlement instead (1 edit away) — --exact to search only what you typed"
 
-	corrected := &corpus{turns: turns, tiers: []schema.Tier{schema.TierConversation}}
+	corrected := corpusOf(everyRepo, turns...)
 	f := newSearchFlags()
-	f.All = true // without it, the test process's own git scope filters out every synthetic turn
 	if err := f.check(); err != nil {
 		t.Fatalf("check: %v", err)
 	}
-	s := corrected.search("settlemint", f, rank.Concentration)
+	s := searchIn(t, corrected, "settlemint", f)
 	if len(s.ranked.Sessions) != 1 {
 		t.Fatalf("%d sessions for a term one edit from the corpus's own word, want 1", len(s.ranked.Sessions))
 	}
@@ -425,13 +410,13 @@ func TestATypoIsCorrectedAndTheCoverageFooterSaysSo(t *testing.T) {
 		t.Errorf("the footer never named the substitution\n%s", strings.Join(corrected.coverageOf(s.scan, f, s.skipped, nil).Lines(), "\n"))
 	}
 
-	literal := &corpus{turns: turns, tiers: []schema.Tier{schema.TierConversation}}
+	literal := corpusOf(everyRepo, turns...)
 	e := newSearchFlags()
 	e.All, e.Exact = true, true
 	if err := e.check(); err != nil {
 		t.Fatalf("check: %v", err)
 	}
-	ex := literal.search("settlemint", e, rank.Concentration)
+	ex := searchIn(t, literal, "settlemint", e)
 	if len(ex.ranked.Sessions) != 0 {
 		t.Fatalf("%d sessions under --exact, want 0", len(ex.ranked.Sessions))
 	}
@@ -449,13 +434,13 @@ func TestASynonymIsSearchedAndTheCoverageFooterSaysSo(t *testing.T) {
 	}
 	const line = "── also searched db for database as a whole word (shipped synonyms, v1)"
 
-	c := &corpus{turns: turns, tiers: []schema.Tier{schema.TierConversation}}
+	c := corpusOf(everyRepo, turns...)
 	f := newSearchFlags()
 	f.All = true
 	if err := f.check(); err != nil {
 		t.Fatalf("check: %v", err)
 	}
-	s := c.search("database", f, rank.Concentration)
+	s := searchIn(t, c, "database", f)
 	if len(s.ranked.Sessions) != 1 {
 		t.Fatalf("%d sessions for a query answered only under its table counterpart, want 1", len(s.ranked.Sessions))
 	}
@@ -463,13 +448,13 @@ func TestASynonymIsSearchedAndTheCoverageFooterSaysSo(t *testing.T) {
 		t.Errorf("the footer never named the substitution\n%s", strings.Join(c.coverageOf(s.scan, f, s.skipped, nil).Lines(), "\n"))
 	}
 
-	exact := &corpus{turns: turns, tiers: []schema.Tier{schema.TierConversation}}
+	exact := corpusOf(everyRepo, turns...)
 	e := newSearchFlags()
 	e.All, e.Exact = true, true
 	if err := e.check(); err != nil {
 		t.Fatalf("check: %v", err)
 	}
-	ex := exact.search("database", e, rank.Concentration)
+	ex := searchIn(t, exact, "database", e)
 	if len(ex.ranked.Sessions) != 0 {
 		t.Fatalf("%d sessions under --exact, want 0", len(ex.ranked.Sessions))
 	}
@@ -484,21 +469,18 @@ func TestASynonymIsSearchedAndTheCoverageFooterSaysSo(t *testing.T) {
 // not defer to the whole-machine probe — otherwise a misspelling the caller's
 // own repo can answer comes back as "found elsewhere" instead.
 func TestARepoScopedTypoIsAnsweredInTheRepoRatherThanReportedElsewhere(t *testing.T) {
-	c := &corpus{
-		turns: []schema.Turn{
-			{Session: "s-here", UUID: "u1", Repo: "acme/scoped", Tier: schema.TierConversation,
-				Text: "the settlement batch cleared overnight"},
-			{Session: "s-there", UUID: "u2", Repo: "acme/other", Tier: schema.TierConversation,
-				Text: "unrelated words entirely"},
-		},
-		tiers: []schema.Tier{schema.TierConversation},
-	}
+	c := corpusOf(render.Scope{Repo: "acme/scoped"}, []schema.Turn{
+		{Session: "s-here", UUID: "u1", Repo: "acme/scoped", Tier: schema.TierConversation,
+			Text: "the settlement batch cleared overnight"},
+		{Session: "s-there", UUID: "u2", Repo: "acme/other", Tier: schema.TierConversation,
+			Text: "unrelated words entirely"},
+	}...)
 	f := newSearchFlags()
 	f.Repo = "acme/scoped"
 	if err := f.check(); err != nil {
 		t.Fatalf("check: %v", err)
 	}
-	s := c.search("settlemint", f, rank.Concentration)
+	s := searchIn(t, c, "settlemint", f)
 
 	if len(s.ranked.Sessions) != 1 || s.ranked.Sessions[0].ID != "s-here" {
 		t.Fatalf("ranked %+v, want the one session in the scoped repo", s.ranked.Sessions)
@@ -506,7 +488,7 @@ func TestARepoScopedTypoIsAnsweredInTheRepoRatherThanReportedElsewhere(t *testin
 	if len(s.scan.Match.Expanded) != 1 || s.scan.Match.Expanded[0].Term != "settlemint" {
 		t.Errorf("Expanded %+v, want the substitution declared on the scoped search", s.scan.Match.Expanded)
 	}
-	elsewhere, _ := c.elsewhere("settlemint", f, s.scope)
+	elsewhere, _ := elsewhereOf(t, c, "settlemint", f)
 	if len(elsewhere) != 0 {
 		t.Errorf("elsewhere reported %+v, want nothing — the answer is in the scoped repo", elsewhere)
 	}
@@ -525,19 +507,18 @@ func hasLine(lines []string, want string) bool {
 // invariant: fitToBudget can call elsewhere for the same query several times
 // in one command, and only the first has to pay for the scan.
 func TestElsewhereMemoisesTheWholeMachineProbe(t *testing.T) {
-	c := &corpus{turns: []schema.Turn{
-		{Session: "s1", UUID: "u1", Repo: "acme/wider", Tier: schema.TierConversation, Text: "gamma appears only over here"},
-	}}
+	c := corpusOf(render.Scope{Repo: "acme/scoped"},
+		schema.Turn{Session: "s1", UUID: "u1", Repo: "acme/wider", Tier: schema.TierConversation, Text: "gamma appears only over here"},
+	)
 	f := newSearchFlags()
-	sc := render.Scope{Repo: "acme/scoped"}
 
-	first, firstTerms := c.elsewhere("gamma", f, sc)
+	first, firstTerms := elsewhereOf(t, c, "gamma", f)
 	passesAfterFirst, bytesAfterFirst := c.work.passes, c.work.bytes
 	if passesAfterFirst == 0 {
 		t.Fatal("the first call did not record a scan")
 	}
 
-	second, secondTerms := c.elsewhere("gamma", f, sc)
+	second, secondTerms := elsewhereOf(t, c, "gamma", f)
 	if c.work.passes != passesAfterFirst || c.work.bytes != bytesAfterFirst {
 		t.Errorf("a second call for the same query re-ran the scan: passes %d -> %d, bytes %d -> %d",
 			passesAfterFirst, c.work.passes, bytesAfterFirst, c.work.bytes)
@@ -557,19 +538,14 @@ func TestWordsFlagDrivesBothLineAndWordCountsInStats(t *testing.T) {
 	const turnText = "several words on this line\nand one more line without any"
 	const wantLines = 1
 
-	c := &corpus{
-		turns: []schema.Turn{
-			{Session: "s1", UUID: "u1", Repo: "acme/mobile", Tier: schema.TierConversation, Text: turnText},
-		},
-		tiers: []schema.Tier{schema.TierConversation},
-	}
+	turn := schema.Turn{Session: "s1", UUID: "u1", Repo: "acme/mobile", Tier: schema.TierConversation, Text: turnText}
+	c := corpusOf(everyRepo, turn)
 	f := newSearchFlags()
-	f.All = true // bypass this test process's own real git scope, which would filter every synthetic turn out
 	f.Words = true
 	if err := f.check(); err != nil {
 		t.Fatalf("check: %v", err)
 	}
-	s := c.search("words", f, rank.Concentration)
+	s := searchIn(t, c, "words", f)
 	if s.scan.TurnsScanned == 0 {
 		t.Fatalf("scan = %+v, want a real scan over the one turn, not a vacuous zero", s.scan)
 	}
@@ -588,13 +564,13 @@ func TestWordsFlagDrivesBothLineAndWordCountsInStats(t *testing.T) {
 			"left at zero would pass a test that only checks the flag", cov.Stats.Lines, wantLines)
 	}
 
-	c2 := &corpus{turns: c.turns, tiers: c.tiers}
+	c2 := corpusOf(everyRepo, turn)
 	f2 := newSearchFlags()
 	f2.All = true
 	if err := f2.check(); err != nil {
 		t.Fatalf("check: %v", err)
 	}
-	s2 := c2.search("words", f2, rank.Concentration)
+	s2 := searchIn(t, c2, "words", f2)
 	if s2.scan.TurnsScanned == 0 {
 		t.Fatalf("scan = %+v, want a real scan over the one turn, not a vacuous zero", s2.scan)
 	}
@@ -765,18 +741,14 @@ func TestStatsLineIsLastAboveTheSizeFooterOnEveryVerb(t *testing.T) {
 // was given, so filtering for another repo would drop turns it never read.
 func TestSearchUsesTheScopeTheCorpusWasLoadedFor(t *testing.T) {
 	sc := render.Scope{Repo: "acme/mobile"}
-	c := &corpus{
-		turns: []schema.Turn{
-			{Session: "s1", UUID: "u1", Repo: "acme/mobile", Tier: schema.TierConversation, Text: "agvtool ran here"},
-		},
-		tiers: []schema.Tier{schema.TierConversation},
-		scope: &sc,
-	}
+	c := corpusOf(sc,
+		schema.Turn{Session: "s1", UUID: "u1", Repo: "acme/mobile", Tier: schema.TierConversation, Text: "agvtool ran here"},
+	)
 	f := newSearchFlags()
 	if err := f.check(); err != nil {
 		t.Fatalf("check: %v", err)
 	}
-	s := c.search("agvtool", f, rank.Concentration)
+	s := searchIn(t, c, "agvtool", f)
 	if s.scope.Repo != sc.Repo {
 		t.Fatalf("searched scope %q, want the loaded scope %q", s.scope.Repo, sc.Repo)
 	}

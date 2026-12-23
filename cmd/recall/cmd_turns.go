@@ -1,16 +1,15 @@
 package main
 
 import (
-	"cmp"
 	"flag"
 	"io"
 	"os"
-	"slices"
 
 	"github.com/mayberuk/recall/internal/fperr"
 	"github.com/mayberuk/recall/internal/rank"
 	"github.com/mayberuk/recall/internal/render"
 	"github.com/mayberuk/recall/internal/scan"
+	"github.com/mayberuk/recall/internal/schema"
 )
 
 // Defaults for `turns`. Five passages is what fits a reply without crowding
@@ -78,40 +77,44 @@ func turns(args []string, out io.Writer) error {
 		return err
 	}
 
-	s := corp.search(q, f, rank.Concentration)
-	if corp.loadErr != nil {
-		return corp.loadErr
+	defer corp.close()
+
+	s, err := corp.search(q, f, rank.Concentration)
+	if err != nil {
+		return err
 	}
-	ranked := bestTurns(s.ranked.Sessions)
+	ranked, matched := s.ranked.Best(f.Limit), s.ranked.Matched()
 
 	view := render.Turns{
 		Verb:    "turns",
 		Query:   q,
 		Scope:   s.scope,
 		Hits:    s.ranked.HitCount,
-		Matched: len(ranked),
+		Matched: matched,
 	}
 	pal := g.Palette(out)
 	// shaped marks a retry run only because the first attempt was too big for
 	// --budget.
 	build := func(limit, chars int, shaped bool) ([]byte, error) {
 		var limits []render.Limit
-		shown := ranked
-		if len(shown) > limit {
-			shown = shown[:limit]
-			limits = append(limits, render.Limit{Flag: "--limit", What: "matched turns", Shown: len(shown), Total: len(ranked)})
+		shown := ranked[:min(limit, len(ranked))]
+		if matched > limit {
+			limits = append(limits, render.Limit{Flag: "--limit", What: "matched turns", Shown: len(shown), Total: matched})
 		}
 		if shaped {
-			limits = mergeBudgetLimit(limits, "matched turns", len(shown), len(ranked))
+			limits = mergeBudgetLimit(limits, "matched turns", len(shown), matched)
 		}
 		view.Passages = view.Passages[:0]
-		for _, m := range shown {
-			view.Passages = append(view.Passages, passageOf(m, chars))
+		for _, p := range shown {
+			t, err := corp.view.Turn(p.At, p.TextLen)
+			if err != nil {
+				return nil, err
+			}
+			view.Passages = append(view.Passages, passageOf(t, p, chars))
 		}
 		if len(view.Passages) == 0 {
-			view.Elsewhere, view.Terms = corp.elsewhere(q, f, s.scope)
-			if corp.loadErr != nil {
-				return nil, corp.loadErr
+			if view.Elsewhere, view.Terms, err = corp.elsewhere(q, f, s.scope); err != nil {
+				return nil, err
 			}
 			if len(view.Terms) == 0 && len(view.Elsewhere) == 0 {
 				view.Terms = termViews(s.scan.Terms)
@@ -163,57 +166,23 @@ func turns(args []string, out io.Writer) error {
 	return nil
 }
 
-// scored is one matched turn carrying the standing of the session it came from.
-type scored struct {
-	rank.Matched
-	repo    string
-	branch  string
-	session float64
-}
-
-// bestTurns flattens every session's matches into one ranking. A turn's own
-// worth leads, because the question is which passage answers it; the session's
-// concentration breaks ties, so a turn from a session that is about the topic
-// beats an identical turn from one that mentioned it once.
-func bestTurns(sessions []rank.Session) []scored {
-	var out []scored
-	for _, s := range sessions {
-		for _, m := range s.Turnwise {
-			out = append(out, scored{Matched: m, repo: s.Repo, branch: s.Branch, session: s.Score})
-		}
-	}
-	slices.SortStableFunc(out, func(a, b scored) int {
-		if d := cmp.Compare(b.Signal, a.Signal); d != 0 {
-			return d
-		}
-		if d := cmp.Compare(b.Occurrences, a.Occurrences); d != 0 {
-			return d
-		}
-		if d := cmp.Compare(b.session, a.session); d != 0 {
-			return d
-		}
-		return cmp.Compare(b.TS, a.TS)
-	})
-	return out
-}
-
-func passageOf(m scored, chars int) render.Passage {
-	text, truncated := quoteAround(m.Text, m.Offset, m.Length, chars)
+func passageOf(t schema.Turn, p rank.Passage, chars int) render.Passage {
+	text, truncated := quoteAround(t.Text, p.Offset, p.Length, chars)
 	return render.Passage{
-		Session:     m.Session,
-		UUID:        m.UUID,
-		Cite:        m.Session + ":" + m.UUID,
-		TS:          m.TS,
-		Repo:        displayRepo(m.repo),
-		Branch:      m.branch,
-		Tier:        m.Tier,
-		Author:      m.Author,
-		Agent:       m.Agent,
-		Occurrences: m.Occurrences,
-		Terms:       m.Terms,
+		Session:     t.Session,
+		UUID:        t.UUID,
+		Cite:        t.Session + ":" + t.UUID,
+		TS:          t.TS,
+		Repo:        displayRepo(p.Session.Repo),
+		Branch:      p.Session.Branch,
+		Tier:        t.Tier,
+		Author:      t.Author,
+		Agent:       t.Agent,
+		Occurrences: p.Occurrences,
+		Terms:       p.Terms,
 		Text:        text,
 		Truncated:   truncated,
-		Length:      len(m.Text),
+		Length:      len(t.Text),
 	}
 }
 

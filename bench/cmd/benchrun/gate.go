@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -9,7 +8,6 @@ import (
 	"time"
 
 	"github.com/mayberuk/recall/bench"
-	"github.com/mayberuk/recall/bench/groupbench"
 	"github.com/mayberuk/recall/bench/turns"
 	"github.com/mayberuk/recall/internal/archive"
 	"github.com/mayberuk/recall/internal/repo"
@@ -24,7 +22,7 @@ func gate(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	gens, cleanup, err := corpora([]bench.Size{bench.Size(*size)})
+	_, cleanup, err := corpora([]bench.Size{bench.Size(*size)})
 	if err != nil {
 		return err
 	}
@@ -34,32 +32,7 @@ func gate(args []string) error {
 	if err != nil {
 		return err
 	}
-	allocs, err := groupbench.MeasureGroupAllocs(gens[bench.Size(*size)].Root, mustTempDir())
-	if err != nil {
-		return err
-	}
-
-	return errors.Join(reportGates(results), reportGroupAllocs(allocs))
-}
-
-// reportGroupAllocs prints the group-vs-direct allocation check in the same
-// shape reportGates prints a wall-clock gate, so both read the same way: a
-// verdict, a name, the measured figure, and what it is judged against. It is
-// not a time.Duration gate because a copy or merge small enough to leave a
-// wall-clock gate untouched would still show up here.
-func reportGroupAllocs(a groupbench.GroupAllocs) error {
-	verdict := "ok"
-	if a.Breached() {
-		verdict = "BREACHED"
-	}
-	fmt.Fprintf(os.Stderr, "%-8s %-34s %8.1f allocs  (gate %.1f allocs)  %s\n",
-		verdict, "group read vs direct read", a.Grouped, a.Direct,
-		"Group.Turns of one store must allocate no more than Store.Turns")
-	if a.Breached() {
-		return fmt.Errorf("group read of one store allocates %.1f time(s) per call against a direct read's %.1f",
-			a.Grouped, a.Direct)
-	}
-	return nil
+	return reportGates(results)
 }
 
 // reportGates prints every measurement and fails on any breach, naming it. A
@@ -205,13 +178,14 @@ func medianSearch(corpus []schema.Turn, q bench.Query, tiers []schema.Tier) (tim
 	return took, len(res.Hits), nil
 }
 
-// bestLoad reports the quickest of three reads, which is what a CLI invoked
-// repeatedly against a warm page cache actually pays.
+// bestLoad reports the quickest of three passes that decode every turn and match
+// nothing, which is what a CLI invoked repeatedly against a warm page cache pays
+// before it has searched anything.
 func bestLoad(store *archive.Store, tiers ...schema.Tier) (time.Duration, error) {
 	best := time.Duration(1<<62 - 1)
 	for range 3 {
 		start := time.Now()
-		if _, err := store.Turns(tiers...); err != nil {
+		if err := readBlocks(store, tiers...); err != nil {
 			return 0, err
 		}
 		if took := time.Since(start); took < best {
@@ -219,6 +193,20 @@ func bestLoad(store *archive.Store, tiers ...schema.Tier) (time.Duration, error)
 		}
 	}
 	return best, nil
+}
+
+func readBlocks(store *archive.Store, tiers ...schema.Tier) error {
+	v, err := store.View(tiers...)
+	if err != nil {
+		return err
+	}
+	defer v.Close()
+	blocks, err := v.Blocks(nil)
+	if err != nil {
+		return err
+	}
+	_, err = scan.Over(blocks, nil, func() struct{} { return struct{}{} }, func(struct{}, int, []schema.Turn) {})
+	return err
 }
 
 func medianErr(runs int, fn func() error) (time.Duration, error) {

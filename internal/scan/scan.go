@@ -8,8 +8,7 @@
 package scan
 
 import (
-	"slices"
-
+	"github.com/mayberuk/recall/internal/hit"
 	"github.com/mayberuk/recall/internal/schema"
 )
 
@@ -40,6 +39,11 @@ type Query struct {
 	// turn is still counted in Turns and Sessions, so the coverage line's
 	// searched-of-total figures state the narrowing rather than hiding it.
 	Keep func(*schema.Turn) bool
+
+	// Again answers as Keep does and is asked in its place on every pass after
+	// the first, so that a Keep which counts what it rejects counts a turn once.
+	// Nil means Keep itself.
+	Again func(*schema.Turn) bool
 
 	// NearbyMax caps the corpus terms reported per missing term on a
 	// zero-result search. Zero takes DefaultNearbyMax; negative skips the pass.
@@ -186,168 +190,56 @@ func Tiers(results, tools bool) []schema.Tier {
 	return out
 }
 
-// Search scans turns for q and reports both what it found and what it covered.
+// Search scans turns already in memory for q and reports both what it found and
+// what it covered.
 //
 // It never returns an error: a search that cannot answer is an empty result with
 // its coverage stated, not a failure. A query with no terms matches nothing
 // rather than everything.
 func Search(turns []schema.Turn, q Query) Result {
-	tiers := normalize(q.Tiers)
-	want := make(map[schema.Tier]bool, len(tiers))
-	for _, t := range tiers {
-		want[t] = true
-	}
-
-	res := Result{Tiers: tiers, WordsCounted: q.CountWords, Passes: 1}
-	m := compile(q)
-	mp := &m
-	res.Match = Match{Total: len(m.terms), Dropped: m.dropped}
-	for i := range m.terms {
-		res.Match.Terms = append(res.Match.Terms, m.terms[i].text)
-	}
-	for i := range m.exclude {
-		res.Match.Excluded = append(res.Match.Excluded, m.exclude[i].text)
-	}
-
-	// The corpus is cut into contiguous ranges scanned concurrently. What makes
-	// that safe is that the walk is order-independent in what it finishes with:
-	// see mergeShards for the argument and the rule that folds the ranges back
-	// into one answer.
-	found := mergeShards(scanShards(turns, q, mp, want), &res, len(m.terms))
-	settle(&res, mp, found)
-	// Table hits are read here; substitute below may still append its own.
-	res.Match.Expanded = synonymExpansions(mp, res.Match.Carried)
-
-	// A full hit returns here, keeping the hit path at its one-pass cost. A
-	// miss or a relaxed result goes on to the survey; --exact skips the pass
-	// since it forecloses the substitution the pass exists for.
-	miss := len(res.Hits) == 0
-	partial := !miss && !q.Exact && slices.Contains(found.carried, false)
-	if len(m.terms) == 0 || q.NearbyMax < 0 || !(miss || partial) {
-		return res
-	}
-
-	reports, w := m.survey(turns, want, q.Keep, nearbyMax(q.NearbyMax), q.CountWords)
-	res.BytesScanned += w.bytes
-	res.LinesScanned += w.lines
-	res.WordsScanned += w.words
-	res.Passes++
-	if miss {
-		res.Terms = reports
-	}
-	if !q.Exact {
-		substitute(turns, q, &res, mp, want, reports)
-	}
+	s := newSearch(Slice(turns), q, func() bucket { return &hitList{} })
+	res, found, _ := s.run()
+	res.Hits = joinHits(found.groups())
 	return res
 }
 
-// settle keeps below-level hits only when the full query was unsatisfiable.
-func settle(res *Result, m *matcher, found merged) {
-	res.Hits = found.hits
-	res.Match.Required, res.Match.Carried = 0, nil
-	if len(found.hits) == 0 {
-		return
-	}
-	res.Match.Required = found.need
-	if found.need < len(m.terms) && len(found.below) > 0 {
-		res.Hits = append(res.Hits, found.below...)
-		res.Match.Required = found.need - 1
-		or(found.carried, found.belowCarried)
-	}
-	for j := range found.carried {
-		if found.carried[j] {
-			res.Match.Carried = append(res.Match.Carried, m.terms[j].text)
+// SearchSource is Search over a corpus read in blocks, holding a block per
+// worker and a record per matched turn. The hits it returns are one per turn
+// whatever q.PerTurn says; Result.Hits is left empty.
+func SearchSource(src Source, q Query) (Result, *hit.Set, error) {
+	q.PerTurn = true
+	set := hit.NewSet()
+	var in *hit.Interner
+	calls := 0
+	s := newSearch(src, q, func() bucket {
+		// Buckets are asked for two at a time, by the worker that will fill both.
+		if calls%2 == 0 {
+			in = set.NewInterner()
 		}
-	}
-}
-
-// substitute re-runs the search with the corpus words closest to the terms
-// nothing carried, keeping the re-run only if it reaches one of them.
-func substitute(turns []schema.Turn, q Query, res *Result, m *matcher, want map[schema.Tier]bool, reports []TermReport) {
-	exps := substitutions(reports)
-	if len(exps) == 0 {
-		return
-	}
-	wide := m.widen(exps)
-
-	// again is a throwaway; only its scan cost is carried back to res.
-	var again Result
-	found := mergeShards(scanShards(turns, q, &wide, want), &again, len(wide.terms))
-	res.BytesScanned += again.BytesScanned
-	res.LinesScanned += again.LinesScanned
-	res.WordsScanned += again.WordsScanned
-	res.Passes++
-
-	var widened Result
-	settle(&widened, &wide, found)
-
-	// Kept only if it carries a term the first walk carried none of, else it
-	// answered a different question for nothing.
-	if len(widened.Match.Carried) <= len(res.Match.Carried) {
-		return
-	}
-	res.Hits = widened.Hits
-	res.Match.Required = widened.Match.Required
-	res.Match.Carried = widened.Match.Carried
-	res.Match.Expanded = append(res.Match.Expanded, exps...)
-}
-
-// appendHits records one turn's matches at a term count below the best seen so
-// far, which are kept only in case nothing ever reaches the full query.
-func appendHits(dst []schema.Hit, turn *schema.Turn, m *matcher, spans *[]span, buf, raw []byte, found int, carried []bool, perTurn bool) []schema.Hit {
-	for j := range carried {
-		carried[j] = carried[j] || m.carried[j]
-	}
-	*spans = m.collect(*spans, buf, raw)
-	return appendTurn(dst, turn, *spans, found, perTurn)
-}
-
-// appendTurn records one turn's spans as hits: one per span, or one for the
-// turn whose best span is the one ranking would pick — a whole word over a
-// word's start over its inside, then the earliest, then the first emitted.
-func appendTurn(dst []schema.Hit, turn *schema.Turn, spans []span, found int, perTurn bool) []schema.Hit {
-	if !perTurn {
-		for _, s := range spans {
-			dst = append(dst, schema.Hit{
-				Turn:   turn,
-				Offset: s.offset,
-				Length: s.length,
-				Match:  s.kind,
-				Terms:  found,
-			})
-		}
-		return dst
-	}
-	if len(spans) == 0 {
-		return dst
-	}
-	best, first := spans[0], spans[0].offset
-	for _, s := range spans[1:] {
-		first = min(first, s.offset)
-		if r := kindOrder(s.kind) - kindOrder(best.kind); r > 0 || (r == 0 && s.offset < best.offset) {
-			best = s
-		}
-	}
-	return append(dst, schema.Hit{
-		Turn:   turn,
-		Offset: best.offset,
-		Length: best.length,
-		Match:  best.kind,
-		Terms:  found,
-		Count:  len(spans),
-		First:  first,
+		calls++
+		return packed{set.NewList(in)}
 	})
+	res, found, err := s.run()
+	if err != nil {
+		return Result{}, nil, err
+	}
+	groups := found.groups()
+	lists := make([][]*hit.List, len(groups))
+	for i, g := range groups {
+		for _, b := range g {
+			lists[i] = append(lists[i], b.(packed).List)
+		}
+	}
+	set.Keep(lists...)
+	return res, set, nil
 }
 
-func kindOrder(k schema.MatchKind) int {
-	switch k {
-	case schema.MatchWord:
-		return 2
-	case schema.MatchPrefix:
-		return 1
-	default:
-		return 0
-	}
+// Measure is a search for a caller that wants only what it learned: how much of
+// the query the corpus carries, and what looking cost. No turn is kept.
+func Measure(src Source, q Query) (Result, error) {
+	q.PerTurn = true
+	res, _, err := newSearch(src, q, func() bucket { return new(counter) }).run()
+	return res, err
 }
 
 // normalize copies the requested tiers into schema order, dropping repeats and

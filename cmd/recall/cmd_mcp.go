@@ -10,9 +10,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/mayberuk/recall/internal/archive"
 	"github.com/mayberuk/recall/internal/fperr"
@@ -103,11 +105,23 @@ func lookupClient(id string) (mcp.Client, error) {
 	return c, nil
 }
 
+// serverMemoryLimit is softMemoryLimit for the server, which outlives its
+// answers: a client keeps one running per open session, so what it holds is
+// paid many times over.
+const serverMemoryLimit = 128 << 20
+
+// idleTrim is how long after the last call the server gives its memory back. The
+// runtime alone does it over minutes, and one second is longer than an agent
+// leaves between the calls of one question.
+const idleTrim = time.Second
+
 // mcpServe runs the server until the client closes stdin. Diagnostics go to
 // errOut, which the protocol revision blesses for a stdio server and tells
 // clients not to read as a failure signal.
 func mcpServe(errOut io.Writer) error {
-	archive.UseHeapReads()
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(serverMemoryLimit)
+	}
 	err := mcp.Serve(context.Background(), mcp.Options{
 		Version:  version,
 		Searcher: newVerbSearcher(errOut),
@@ -292,6 +306,13 @@ type verbSearcher struct {
 	// previous call asked for.
 	launchAgent    string
 	launchAgentSet bool
+
+	// calls numbers the calls so far, under mu. A trim scheduled after one call
+	// does nothing once another has begun.
+	calls uint64
+	idle  *time.Timer
+	wait  time.Duration
+	trim  func()
 }
 
 func newVerbSearcher(log io.Writer) *verbSearcher {
@@ -299,7 +320,32 @@ func newVerbSearcher(log io.Writer) *verbSearcher {
 		log = io.Discard
 	}
 	agent, ok := os.LookupEnv(recallAgentEnv)
-	return &verbSearcher{log: log, launchAgent: agent, launchAgentSet: ok}
+	return &verbSearcher{
+		log: log, launchAgent: agent, launchAgentSet: ok,
+		wait: idleTrim, trim: debug.FreeOSMemory,
+	}
+}
+
+// begin starts a call. It returns what ends it, which schedules the trim.
+func (s *verbSearcher) begin() (end func()) {
+	s.mu.Lock()
+	s.calls++
+	if s.idle != nil {
+		s.idle.Stop()
+	}
+	n := s.calls
+	return func() {
+		s.idle = time.AfterFunc(s.wait, func() {
+			// Under the lock, so a trim never runs beside the call it would slow. A
+			// timer that fired just before Stop finds the count moved on.
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.calls == n {
+				s.trim()
+			}
+		})
+		s.mu.Unlock()
+	}
 }
 
 func (s *verbSearcher) Find(_ context.Context, a mcp.FindArgs) (render.Find, error) {
@@ -328,8 +374,7 @@ func (s *verbSearcher) Show(_ context.Context, a mcp.ShowArgs) (render.Show, err
 }
 
 func (s *verbSearcher) Guide(_ context.Context) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.begin()()
 	var buf bytes.Buffer
 	if err := guide(nil, &buf); err != nil {
 		return "", err
@@ -347,8 +392,7 @@ func (s *verbSearcher) Guide(_ context.Context) (string, error) {
 func answer[V any](s *verbSearcher, provider string, run func(out *bytes.Buffer) error) (V, error) {
 	var view V
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.begin()()
 
 	if err := s.selectAgent(provider); err != nil {
 		return view, err

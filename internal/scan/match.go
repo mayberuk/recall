@@ -1,13 +1,13 @@
 package scan
 
 import (
-	"cmp"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 	"unsafe"
 
+	"github.com/mayberuk/recall/internal/hit"
 	"github.com/mayberuk/recall/internal/schema"
 )
 
@@ -60,14 +60,12 @@ type matcher struct {
 	// best five-term matches instead of falling off a cliff.
 	strict bool
 
-	// expanded is set when any term carries a substituted needle: a second way
-	// spans can arrive out of offset order, forcing collect to sort them.
-	expanded bool
-
 	dropped []string
 
-	// carried is scratch reused across turns: which terms the current turn has.
+	// carried and walk are scratch reused across turns: which terms the current
+	// turn has, and the walk over where.
 	carried []bool
+	walk    spans
 }
 
 // term is one slot of the query, satisfied by the needle the caller typed or
@@ -119,9 +117,6 @@ func compile(q Query) matcher {
 			continue
 		}
 		seen[t.text] = true
-		if len(t.alt) > 0 {
-			m.expanded = true
-		}
 		m.terms = append(m.terms, t)
 	}
 	for _, raw := range q.Not {
@@ -134,13 +129,13 @@ func compile(q Query) matcher {
 }
 
 // fork returns a matcher that can run on its own goroutine. Everything here is
-// read-only once compiled except carried, the scratch that mark rewrites for
-// every turn, so a fork is this struct plus a fresh scratch slice — cheaper than
-// compiling the query again, and it cannot drift from the original the way a
-// second compile could.
+// read-only once compiled except the scratch mark and spansOf rewrite for every
+// turn, so a fork is this struct plus fresh scratch — cheaper than compiling the
+// query again, and it cannot drift from the original the way a second compile
+// could.
 func (m *matcher) fork() matcher {
 	f := *m
-	f.carried = make([]bool, len(m.terms))
+	f.carried, f.walk = make([]bool, len(m.terms)), spans{}
 	return f
 }
 
@@ -150,7 +145,6 @@ func (m *matcher) fork() matcher {
 func (m *matcher) widen(exps []Expansion) matcher {
 	out := m.fork()
 	out.terms = slices.Clone(m.terms)
-	out.expanded = true
 	for _, e := range exps {
 		for i := range out.terms {
 			if out.terms[i].text != e.Term {
@@ -329,58 +323,133 @@ func wordOccurs(folded, needle []byte, rare int) bool {
 	return false
 }
 
-// collect appends every occurrence of every needle backing every carried term
-// to dst in offset order.
+// spans walks every occurrence of every needle backing every carried term, in
+// offset order and, at one offset, shortest first.
 //
-// Two matches at different offsets in one turn are two hits: ranking keys on
-// session, uuid, tier, offset, length and text, so collapsing them here would
-// undercount. Byte-identical spans, which two terms sharing a stem produce and
-// which two needles of one term produce when they overlap, are the one case
-// merged — they are the same match found twice.
-func (m *matcher) collect(dst []span, folded, raw []byte) []span {
-	dst = dst[:0]
+// Two matches at different offsets in one turn are two matches. Byte-identical
+// spans, which two terms sharing a stem produce and which two needles of one
+// term produce when they overlap, are the one case merged: they are the same
+// match found twice.
+//
+// One needle's matches already come in order, so the needles are merged rather
+// than collected and sorted: a turn holding a million matches costs what a turn
+// holding one does.
+type spans struct {
+	folded, raw []byte
+	needles     []needle
+	last        span
+	any         bool
+}
+
+// needle is one needle's place in the walk: its next match, while ok.
+//
+// wordOnly requires a synonym needle to stand as its own word. Without it, "id"
+// substituted for "identifier" matches inside "video", "provide" and
+// "consider" — a measured 351x precision regression.
+type needle struct {
+	bytes    []byte
+	rare     int
+	wordOnly bool
+	base     int
+	at       span
+	ok       bool
+}
+
+// spansOf starts a walk over the terms the last mark found carried. It reuses
+// the matcher's scratch, so one walk must end before the next begins.
+func (m *matcher) spansOf(folded, raw []byte) *spans {
+	w := &m.walk
+	w.folded, w.raw, w.needles, w.any = folded, raw, w.needles[:0], false
 	for i := range m.terms {
 		if !m.carried[i] {
 			continue
 		}
 		t := &m.terms[i]
-		dst = appendSpans(dst, folded, raw, t.needle, t.rare, false)
+		w.push(needle{bytes: t.needle, rare: t.rare})
 		for j := range t.alt {
-			dst = appendSpans(dst, folded, raw, t.alt[j].needle, t.alt[j].rare, t.alt[j].synonym)
+			w.push(needle{bytes: t.alt[j].needle, rare: t.alt[j].rare, wordOnly: t.alt[j].synonym})
 		}
 	}
-	if len(m.terms) > 1 || m.expanded {
-		slices.SortFunc(dst, func(a, b span) int {
-			if d := cmp.Compare(a.offset, b.offset); d != 0 {
-				return d
-			}
-			return cmp.Compare(a.length, b.length)
-		})
-		dst = slices.Compact(dst)
-	}
-	return dst
+	return w
 }
 
-// appendSpans walks each needle separately: a span's length is its own
-// needle's, and two needles of one term rarely share a length.
-//
-// wordOnly requires a synonym needle to stand as its own word. Without it, "id"
-// substituted for "identifier" matches inside "video", "provide" and
-// "consider" — a measured 351x precision regression.
-func appendSpans(dst []span, folded, raw, needle []byte, rare int, wordOnly bool) []span {
-	for base := 0; base+len(needle) <= len(folded); {
-		at := indexAt(folded[base:], needle, rare)
-		if at < 0 {
-			break
-		}
-		off := base + at
-		kind := classify(folded, raw, off, len(needle))
-		if !wordOnly || kind == schema.MatchWord {
-			dst = append(dst, span{offset: off, length: len(needle), kind: kind})
-		}
-		base = off + len(needle)
+func (w *spans) push(n needle) {
+	if w.advance(&n); n.ok {
+		w.needles = append(w.needles, n)
 	}
-	return dst
+}
+
+func (w *spans) advance(n *needle) {
+	n.ok = false
+	for n.base+len(n.bytes) <= len(w.folded) {
+		at := indexAt(w.folded[n.base:], n.bytes, n.rare)
+		if at < 0 {
+			return
+		}
+		off := n.base + at
+		n.base = off + len(n.bytes)
+		kind := classify(w.folded, w.raw, off, len(n.bytes))
+		if !n.wordOnly || kind == schema.MatchWord {
+			n.at, n.ok = span{offset: off, length: len(n.bytes), kind: kind}, true
+			return
+		}
+	}
+}
+
+func (w *spans) next() (span, bool) {
+	for {
+		var low *needle
+		for i := range w.needles {
+			n := &w.needles[i]
+			if n.ok && (low == nil || n.at.before(low.at)) {
+				low = n
+			}
+		}
+		if low == nil {
+			return span{}, false
+		}
+		s := low.at
+		w.advance(low)
+		if w.any && s == w.last {
+			continue
+		}
+		w.last, w.any = s, true
+		return s, true
+	}
+}
+
+func (s span) before(o span) bool {
+	return s.offset < o.offset || (s.offset == o.offset && s.length < o.length)
+}
+
+// summary is the walk's matches as the one hit a turn ranks by: how many, the
+// earliest, and the best — a whole word over a word's start over its inside,
+// then the earliest.
+func (w *spans) summary() hit.Match {
+	best, ok := w.next()
+	if !ok {
+		return hit.Match{}
+	}
+	out := hit.Match{Count: 1, First: best.offset}
+	for s, ok := w.next(); ok; s, ok = w.next() {
+		out.Count++
+		if kindOrder(s.kind) > kindOrder(best.kind) {
+			best = s
+		}
+	}
+	out.Offset, out.Length, out.Kind = best.offset, best.length, best.kind
+	return out
+}
+
+func kindOrder(k schema.MatchKind) int {
+	switch k {
+	case schema.MatchWord:
+		return 2
+	case schema.MatchPrefix:
+		return 1
+	default:
+		return 0
+	}
 }
 
 // rawBytes is a read-only, zero-copy view of s's bytes. Reinterpreting the

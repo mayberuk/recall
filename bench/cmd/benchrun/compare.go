@@ -29,7 +29,7 @@ func baseline(args []string) error {
 	}
 	defer cleanup()
 
-	samples, _, err := runBenchmarks(root)
+	samples, _, err := runBenchmarks(root, "-cpu", "1")
 	if err != nil {
 		return err
 	}

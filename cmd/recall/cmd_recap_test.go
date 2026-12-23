@@ -14,6 +14,7 @@ import (
 
 	"github.com/mayberuk/recall/internal/fixtures"
 	"github.com/mayberuk/recall/internal/fperr"
+	"github.com/mayberuk/recall/internal/scan"
 	"github.com/mayberuk/recall/internal/schema"
 )
 
@@ -554,6 +555,15 @@ func TestShortenKeepsBothEndsAndRuneBoundaries(t *testing.T) {
 	}
 }
 
+func newestOf(t *testing.T, turns []schema.Turn, selves ...string) string {
+	t.Helper()
+	id, err := newestSession(scan.Slice(turns), selves...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 func TestNewestSessionSkipsTheCaller(t *testing.T) {
 	h := schema.AuthorHuman
 	turns := []schema.Turn{
@@ -561,16 +571,16 @@ func TestNewestSessionSkipsTheCaller(t *testing.T) {
 		{Session: "new", Author: h, TS: "2026-02-01T00:00:00Z"},
 		{Session: "new", Author: h, TS: "2026-01-02T00:00:00Z"},
 	}
-	if got := newestSession(turns, ""); got != "new" {
+	if got := newestOf(t, turns, ""); got != "new" {
 		t.Errorf("newest = %q, want new", got)
 	}
-	if got := newestSession(turns, "new"); got != "old" {
+	if got := newestOf(t, turns, "new"); got != "old" {
 		t.Errorf("newest other than the caller = %q, want old", got)
 	}
-	if got := newestSession(turns[:2], "old"); got != "new" {
+	if got := newestOf(t, turns[:2], "old"); got != "new" {
 		t.Errorf("newest = %q, want new", got)
 	}
-	if got := newestSession(turns[:1], "old"); got != "" {
+	if got := newestOf(t, turns[:1], "old"); got != "" {
 		t.Errorf("the only session is the caller's, got %q", got)
 	}
 }
@@ -975,7 +985,7 @@ func TestNewestSessionSkipsASessionWithNoMainThreadTurns(t *testing.T) {
 		{Session: "nicknamed", Author: a, Agent: "worker", TS: "2026-04-01T00:00:00Z"},
 		{Session: "system-only", Author: schema.AuthorSystem, TS: "2026-05-01T00:00:00Z"},
 	}
-	if got := newestSession(turns, ""); got != "main" {
+	if got := newestOf(t, turns, ""); got != "main" {
 		t.Errorf("newest = %q, want main: the others have no turn from the user or the main agent", got)
 	}
 }
@@ -1045,7 +1055,7 @@ func TestNewestSessionOrdersByInstantNotByText(t *testing.T) {
 		{Session: "east", Author: h, TS: "2026-08-01T10:00:00+05:00"},
 		{Session: "utc", Author: h, TS: "2026-08-01T07:00:00Z"},
 	}
-	if got := newestSession(turns, ""); got != "utc" {
+	if got := newestOf(t, turns, ""); got != "utc" {
 		t.Errorf("newest = %q, want utc (07:00Z is later than 05:00Z)", got)
 	}
 }
@@ -1263,7 +1273,7 @@ func TestNewestSessionSkipsASessionWhoseOnlyTurnIsHarnessContext(t *testing.T) {
 		{Session: "wrapper", Author: h, TS: "2026-02-01T00:00:00Z", Text: "<environment_context>\n  <cwd>/x</cwd>\n</environment_context>"},
 		{Session: "agents", Author: h, TS: "2026-03-01T00:00:00Z", Text: "# AGENTS.md instructions for /x"},
 	}
-	if got := newestSession(turns, ""); got != "real" {
+	if got := newestOf(t, turns, ""); got != "real" {
 		t.Errorf("newest = %q, want real: the newer sessions hold no conversation", got)
 	}
 }

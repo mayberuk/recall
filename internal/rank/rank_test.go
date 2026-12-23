@@ -18,7 +18,7 @@ func TestRankOrdersTheContractTable(t *testing.T) {
 		turns[r.session] = r.turns
 	}
 
-	got := rank.Rank(hits, turns, rank.Concentration)
+	got := rankHits(hits, turns, rank.Concentration)
 
 	if diff := sessionIDs(got.Sessions); !slices.Equal(diff, wantOrder) {
 		t.Fatalf("concentration order %v, want %v", diff, wantOrder)
@@ -42,7 +42,7 @@ func TestRankFoldsSubagentHitsIntoTheParentSession(t *testing.T) {
 		t.Fatalf("fixture subagent needle sits in %s, not the parent session %s", sub.Session, parent.Session)
 	}
 
-	got := rank.Rank([]schema.Hit{
+	got := rankHits([]schema.Hit{
 		hit(parent.Session, parent.UUID, text(parent.Token)),
 		hit(sub.Session, sub.UUID, text(sub.Token), author(schema.AuthorAgent)),
 	}, map[string]int{parent.Session: 40}, rank.Concentration)
@@ -67,7 +67,7 @@ func TestRankCountsARecordCarriedIntoASecondFileOnce(t *testing.T) {
 	}
 
 	copied := hit(dup.Session, dup.UUID, text(fixtures.NeedleDuplicated))
-	got := rank.Rank([]schema.Hit{copied, copied}, map[string]int{dup.Session: 30}, rank.Concentration)
+	got := rankHits([]schema.Hit{copied, copied}, map[string]int{dup.Session: 30}, rank.Concentration)
 
 	if got.HitCount != 1 || got.Redundant != 1 {
 		t.Fatalf("got %d hits / %d redundant, want 1 / 1", got.HitCount, got.Redundant)
@@ -91,7 +91,7 @@ func TestRankKeepsAUUIDTwoSessionsCarry(t *testing.T) {
 	}
 	shared := "shared-uuid-0000-4000-8000-000000000001"
 
-	got := rank.Rank([]schema.Hit{
+	got := rankHits([]schema.Hit{
 		hit(m.MultiSessionIDs[0], shared),
 		hit(m.MultiSessionIDs[1], shared),
 	}, map[string]int{m.MultiSessionIDs[0]: 20, m.MultiSessionIDs[1]: 20}, rank.Concentration)
@@ -105,7 +105,7 @@ func TestRankKeepsAUUIDTwoSessionsCarry(t *testing.T) {
 }
 
 func TestRankKeepsSeparateMatchesInOneTurn(t *testing.T) {
-	got := rank.Rank([]schema.Hit{
+	got := rankHits([]schema.Hit{
 		hit("s", "u", offset(0)),
 		hit("s", "u", offset(64)),
 	}, map[string]int{"s": 10}, rank.Concentration)
@@ -129,7 +129,7 @@ func TestRankKeepsTextAndThinkingOfOneRecord(t *testing.T) {
 		t.Fatalf("fixture needles sit on %s and %s, want one record uuid", spoken.UUID, thought.UUID)
 	}
 
-	got := rank.Rank([]schema.Hit{
+	got := rankHits([]schema.Hit{
 		hit(spoken.Session, spoken.UUID, text(spoken.Token)),
 		hit(thought.Session, thought.UUID, text(thought.Token)),
 	}, map[string]int{spoken.Session: 10}, rank.Concentration)
@@ -143,7 +143,7 @@ func TestRankPutsAMissingTurnCountLastAndReportsIt(t *testing.T) {
 	loud := spread("no-count", 500)
 	quiet := spread("counted", 3)
 
-	got := rank.Rank(append(loud, quiet...), map[string]int{"counted": 50}, rank.Concentration)
+	got := rankHits(append(loud, quiet...), map[string]int{"counted": 50}, rank.Concentration)
 
 	if ids := sessionIDs(got.Sessions); !slices.Equal(ids, []string{"counted", "no-count"}) {
 		t.Fatalf("order %v, want the session with a known denominator first", ids)
@@ -161,7 +161,7 @@ func TestRankPutsAMissingTurnCountLastAndReportsIt(t *testing.T) {
 }
 
 func TestRankTreatsAZeroTurnCountAsMissing(t *testing.T) {
-	got := rank.Rank(spread("s", 4), map[string]int{"s": 0}, rank.Concentration)
+	got := rankHits(spread("s", 4), map[string]int{"s": 0}, rank.Concentration)
 
 	s := got.Sessions[0]
 	if s.TurnsKnown {
@@ -173,7 +173,7 @@ func TestRankTreatsAZeroTurnCountAsMissing(t *testing.T) {
 }
 
 func TestRankClampsATurnCountBelowItsOwnHitEvidence(t *testing.T) {
-	got := rank.Rank(spread("s", 10), map[string]int{"s": 2}, rank.Concentration)
+	got := rankHits(spread("s", 10), map[string]int{"s": 2}, rank.Concentration)
 
 	s := got.Sessions[0]
 	if s.Turns != 10 {
@@ -182,7 +182,7 @@ func TestRankClampsATurnCountBelowItsOwnHitEvidence(t *testing.T) {
 	if !s.TurnsKnown {
 		t.Error("a count present but under-reported is clamped, not discarded")
 	}
-	if want := rank.Score(signalOf(s.Turnwise), 10); s.Score != want {
+	if want := rank.Score(signalOf(everyTurn(s)), 10); s.Score != want {
 		t.Errorf("score %v, want %v", s.Score, want)
 	}
 }
@@ -191,7 +191,7 @@ func TestRankClampsATurnCountBelowItsOwnHitEvidence(t *testing.T) {
 // penalising a session: result-tier hits raise the numerator but never the floor
 // under the denominator.
 func TestRankCountsOnlyConversationTurnsInTheDenominator(t *testing.T) {
-	got := rank.Rank(spread("s", 5, tier(schema.TierResult)), map[string]int{"s": 3}, rank.Concentration)
+	got := rankHits(spread("s", 5, tier(schema.TierResult)), map[string]int{"s": 3}, rank.Concentration)
 
 	s := got.Sessions[0]
 	if s.HitTurns != 0 {
@@ -210,7 +210,7 @@ func TestRankChronologicalOrdersOldestFirst(t *testing.T) {
 	}
 	turns := map[string]int{"late": 5, "early": 900, "middle": 5}
 
-	got := rank.Rank(hits, turns, rank.Chronological)
+	got := rankHits(hits, turns, rank.Chronological)
 
 	if ids := sessionIDs(got.Sessions); !slices.Equal(ids, []string{"early", "middle", "late"}) {
 		t.Fatalf("chronological order %v, want [early middle late]", ids)
@@ -228,7 +228,7 @@ func TestRankRecentOrdersNewestFirst(t *testing.T) {
 	}
 	turns := map[string]int{"late": 900, "early": 5, "middle": 5}
 
-	got := rank.Rank(hits, turns, rank.Recent)
+	got := rankHits(hits, turns, rank.Recent)
 
 	if ids := sessionIDs(got.Sessions); !slices.Equal(ids, []string{"late", "middle", "early"}) {
 		t.Fatalf("recent order %v, want [late middle early]", ids)
@@ -241,7 +241,7 @@ func TestRankSortsUndatedSessionsLast(t *testing.T) {
 		hit("dated", "d1", at(10)),
 	}
 
-	got := rank.Rank(hits, map[string]int{"undated": 5, "dated": 5}, rank.Chronological)
+	got := rankHits(hits, map[string]int{"undated": 5, "dated": 5}, rank.Chronological)
 
 	if ids := sessionIDs(got.Sessions); !slices.Equal(ids, []string{"dated", "undated"}) {
 		t.Fatalf("order %v, want an unparseable timestamp last rather than claiming to be oldest", ids)
@@ -252,7 +252,7 @@ func TestRankFallsBackToConcentrationForAnUnknownMode(t *testing.T) {
 	hits := append(spread("dense", 8), spread("sparse", 1)...)
 	turns := map[string]int{"dense": 20, "sparse": 20}
 
-	got := rank.Rank(hits, turns, rank.Mode("by-vibes"))
+	got := rankHits(hits, turns, rank.Mode("by-vibes"))
 
 	if got.Mode != rank.Concentration {
 		t.Fatalf("Mode %q, want %q reported for an unrecognised mode", got.Mode, rank.Concentration)
@@ -269,7 +269,7 @@ func TestRankIsDeterministicUnderInputOrder(t *testing.T) {
 	}
 	turns := map[string]int{"aaa": 40, "bbb": 40, "ccc": 40}
 
-	want := sessionIDs(rank.Rank(hits, turns, rank.Concentration).Sessions)
+	want := sessionIDs(rankHits(hits, turns, rank.Concentration).Sessions)
 	if !slices.Equal(want, []string{"aaa", "bbb", "ccc"}) {
 		t.Fatalf("tied sessions ordered %v, want the session id as the total-order tiebreak", want)
 	}
@@ -278,7 +278,7 @@ func TestRankIsDeterministicUnderInputOrder(t *testing.T) {
 	for range 20 {
 		shuffled := slices.Clone(hits)
 		rng.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
-		if got := sessionIDs(rank.Rank(shuffled, turns, rank.Concentration).Sessions); !slices.Equal(got, want) {
+		if got := sessionIDs(rankHits(shuffled, turns, rank.Concentration).Sessions); !slices.Equal(got, want) {
 			t.Fatalf("order %v after shuffling the input, want %v", got, want)
 		}
 	}
@@ -291,7 +291,7 @@ func TestRankReportsTheDominantRepoAndBranchOfASession(t *testing.T) {
 		hit("s", "u3", branch("main")),
 	}
 
-	got := rank.Rank(hits, map[string]int{"s": 10}, rank.Concentration)
+	got := rankHits(hits, map[string]int{"s": 10}, rank.Concentration)
 
 	if s := got.Sessions[0]; s.Branch != "main" {
 		t.Fatalf("branch %q, want main — the dominant value among the session's hits", s.Branch)
@@ -299,15 +299,16 @@ func TestRankReportsTheDominantRepoAndBranchOfASession(t *testing.T) {
 }
 
 func TestRankOrdersHitsWithinASessionOldestFirst(t *testing.T) {
-	got := rank.Rank([]schema.Hit{
+	hits := []schema.Hit{
 		hit("s", "u3", at(30)),
 		hit("s", "u1", at(10)),
 		hit("s", "u2", at(20)),
-	}, map[string]int{"s": 10}, rank.Concentration)
+	}
+	got := rankHits(hits, map[string]int{"s": 10}, rank.Concentration)
 
 	var order []string
-	for _, h := range got.Sessions[0].Hits {
-		order = append(order, h.UUID)
+	for _, m := range everyTurn(got.Sessions[0]) {
+		order = append(order, hits[m.At].UUID)
 	}
 	if !slices.Equal(order, []string{"u1", "u2", "u3"}) {
 		t.Fatalf("hit order %v, want [u1 u2 u3]", order)
@@ -315,7 +316,7 @@ func TestRankOrdersHitsWithinASessionOldestFirst(t *testing.T) {
 }
 
 func TestRankHandlesNoHits(t *testing.T) {
-	got := rank.Rank(nil, nil, rank.Concentration)
+	got := rankHits(nil, nil, rank.Concentration)
 
 	if len(got.Sessions) != 0 || got.HitCount != 0 || got.Redundant != 0 {
 		t.Fatalf("empty input produced %+v", got)
@@ -326,13 +327,13 @@ func TestRankHandlesNoHits(t *testing.T) {
 }
 
 func TestRankHandlesANilTurnMap(t *testing.T) {
-	got := rank.Rank(spread("s", 3), nil, rank.Concentration)
+	got := rankHits(spread("s", 3), nil, rank.Concentration)
 
 	if !slices.Equal(got.UnknownTurns, []string{"s"}) {
 		t.Fatalf("UnknownTurns %v, want [s]", got.UnknownTurns)
 	}
-	if s := got.Sessions[0]; s.Score != rank.Score(signalOf(s.Turnwise), 3) {
-		t.Fatalf("score %v, want %v", s.Score, rank.Score(signalOf(s.Turnwise), 3))
+	if s := got.Sessions[0]; s.Score != rank.Score(signalOf(everyTurn(s)), 3) {
+		t.Fatalf("score %v, want %v", s.Score, rank.Score(signalOf(everyTurn(s)), 3))
 	}
 }
 
@@ -341,7 +342,7 @@ func TestRankHandlesANilTurnMap(t *testing.T) {
 func signalOf(matched []rank.Matched) float64 {
 	total := 0.0
 	for _, m := range matched {
-		total += rank.Signal(m.Hit)
+		total += m.Signal
 	}
 	return total
 }

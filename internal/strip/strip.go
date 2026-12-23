@@ -102,12 +102,19 @@ func (s *Stripper) Observation() Observation {
 // records exist in more than one file. Every record is observed either way, so a
 // type this build has never seen is counted for doctor rather than lost.
 func (s *Stripper) Strip(rec jsonl.Record) ([]schema.Turn, bool) {
+	turns, _ := s.strip(rec, nil)
+	return turns, len(turns) > 0
+}
+
+// strip is Strip, leaving out what recent says the transcript already holds. When
+// it left anything out, whole is the turns with that still in them.
+func (s *Stripper) strip(rec jsonl.Record, recent *recentBlocks) (turns, whole []schema.Turn) {
 	h := rec.Header()
 	s.observe(h.Type)
 
 	role := role(rec, h)
 	if role == "" {
-		return nil, false
+		return nil, nil
 	}
 
 	var p parts
@@ -124,13 +131,36 @@ func (s *Stripper) Strip(rec jsonl.Record) ([]schema.Turn, bool) {
 		s.humanShaped.Add(1)
 	}
 
-	conv := strings.Join(p.conv, "\n\n")
-	author := author(role, h)
-	if author == schema.AuthorSystem {
-		if line, ok := commandLine(conv); ok {
-			conv, author = line, schema.AuthorHuman
-			s.commandArgs.Add(1)
+	if recent != nil {
+		all := p
+		if recent.trim(&p, role, h, rec.Offset) {
+			whole, _ = all.turns(role, h)
 		}
+	}
+	turns, command := p.turns(role, h)
+	if command {
+		s.commandArgs.Add(1)
+	}
+	return turns, whole
+}
+
+// command is the typed command the record's words are, if they are one.
+func (p *parts) command(role string, h jsonl.Header) (string, bool) {
+	if author(role, h) != schema.AuthorSystem {
+		return "", false
+	}
+	return commandLine(strings.Join(p.conv, "\n\n"))
+}
+
+// turns is what the parts of one record come to, and whether its words were a
+// typed command.
+func (p *parts) turns(role string, h jsonl.Header) (turns []schema.Turn, command bool) {
+	author := author(role, h)
+	conv, command := p.command(role, h)
+	if command {
+		author = schema.AuthorHuman
+	} else {
+		conv = strings.Join(p.conv, "\n\n")
 	}
 
 	tiered := [...]struct {
@@ -148,7 +178,7 @@ func (s *Stripper) Strip(rec jsonl.Record) ([]schema.Turn, bool) {
 		}
 	}
 	if n == 0 {
-		return nil, false
+		return nil, command
 	}
 
 	turn := schema.Turn{
@@ -160,7 +190,7 @@ func (s *Stripper) Strip(rec jsonl.Record) ([]schema.Turn, bool) {
 		Branch:  h.GitBranch,
 		CWD:     workingDir(h),
 	}
-	turns := make([]schema.Turn, 0, n)
+	turns = make([]schema.Turn, 0, n)
 	for _, t := range tiered {
 		if t.text == "" {
 			continue
@@ -168,7 +198,7 @@ func (s *Stripper) Strip(rec jsonl.Record) ([]schema.Turn, bool) {
 		turn.Tier, turn.Text = t.tier, t.text
 		turns = append(turns, turn)
 	}
-	return turns, true
+	return turns, command
 }
 
 // observe applies jsonl.Tally's counting rule to the type already parsed, under

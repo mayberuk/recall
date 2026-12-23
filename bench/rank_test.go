@@ -5,14 +5,15 @@ import (
 
 	"github.com/mayberuk/recall/bench"
 	"github.com/mayberuk/recall/bench/turns"
+	"github.com/mayberuk/recall/internal/hit"
 	"github.com/mayberuk/recall/internal/rank"
 	"github.com/mayberuk/recall/internal/scan"
 )
 
-// BenchmarkRank measures what a search costs after the scan: collapsing the
-// copies of a record, and scoring what survives. It lives here rather than in
+// BenchmarkRank measures what a search costs after the scan: packing its hits
+// into the records ranking reads, and ranking them. It lives here rather than in
 // internal/rank because it exercises the scan→rank boundary — feeding
-// scan.Search output into rank.Dedup and rank.Rank — not rank in isolation.
+// scan.Search output into rank.Rank — not rank in isolation.
 func BenchmarkRank(b *testing.B) {
 	for _, size := range bench.Sizes {
 		g, err := bench.Corpus(size)
@@ -42,19 +43,19 @@ func BenchmarkRank(b *testing.B) {
 		}
 
 		b.Run(string(size), func(b *testing.B) {
-			b.Run("collapse", func(b *testing.B) {
+			b.Run("pack", func(b *testing.B) {
 				b.ReportAllocs()
 				b.ResetTimer()
 				for range b.N {
-					rank.Dedup(res.Hits)
+					hit.Of(res.Hits)
 				}
 			})
 			b.Run("score", func(b *testing.B) {
-				hits, _ := rank.Dedup(res.Hits)
+				set := hit.Of(res.Hits)
 				b.ReportAllocs()
 				b.ResetTimer()
 				for range b.N {
-					rank.Rank(hits, res.TurnsBySession, rank.Concentration)
+					rank.Rank(set, res.TurnsBySession, rank.Concentration)
 				}
 			})
 		})

@@ -1564,3 +1564,58 @@ func TestTheSDKRejectsAnAnswerThatBreaksItsOwnSchema(t *testing.T) {
 		t.Errorf("the failure does not name the offending key: %v", err)
 	}
 }
+
+// The server gives memory back once it has been quiet, and never while a call is
+// running: a trim forces a collection, which would land on the caller.
+func TestTheServerTrimsOnlyOnceItHasBeenQuiet(t *testing.T) {
+	s := newVerbSearcher(nil)
+	trims := make(chan struct{}, 10)
+	s.wait, s.trim = 5*time.Millisecond, func() { trims <- struct{}{} }
+	none := func(when string) {
+		t.Helper()
+		select {
+		case <-trims:
+			t.Fatalf("trimmed %s", when)
+		case <-time.After(40 * time.Millisecond):
+		}
+	}
+
+	s.begin()()
+	end := s.begin()
+	none("during a call that began before the quiet was over")
+	end()
+	select {
+	case <-trims:
+	case <-time.After(5 * time.Second):
+		t.Fatal("never trimmed after the last call")
+	}
+	none("again with no call since")
+
+	if _, err := s.Guide(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-trims:
+	case <-time.After(5 * time.Second):
+		t.Fatal("never trimmed after the guide was asked for")
+	}
+}
+
+// A timer that fires as the next call takes the lock runs only after that call,
+// and must then find that it is no longer the latest.
+func TestATimerLeftFromAnEarlierCallDoesNotTrim(t *testing.T) {
+	s := newVerbSearcher(nil)
+	trims := make(chan struct{}, 10)
+	s.wait, s.trim = time.Hour, func() { trims <- struct{}{} }
+	s.begin()()
+	stale := s.idle
+	end := s.begin()
+	stale.Reset(0)
+	time.Sleep(20 * time.Millisecond)
+	end()
+	select {
+	case <-trims:
+		t.Fatal("a stale timer trimmed")
+	case <-time.After(40 * time.Millisecond):
+	}
+}

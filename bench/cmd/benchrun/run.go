@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 
 	"github.com/mayberuk/recall/bench"
 )
@@ -60,8 +61,8 @@ func corpora(sizes []bench.Size) (map[bench.Size]bench.Generated, func(), error)
 // runBenchmarks runs the micro benchmarks and returns what they measured. The
 // raw output is returned too: `benchrun compare` reads the same text from a
 // file, and a parser fed by two different producers is a parser that drifts.
-func runBenchmarks(root string) ([]bench.Sample, string, error) {
-	args := append([]string{"test", "-run", "^$", "-bench", ".", "-benchmem", "-count", "1"}, measuredPackages...)
+func runBenchmarks(root string, flags ...string) ([]bench.Sample, string, error) {
+	args := slices.Concat([]string{"test", "-run", "^$", "-bench", ".", "-benchmem", "-count", "1"}, flags, measuredPackages)
 	cmd := exec.Command("go", args...)
 	cmd.Dir = root
 	var out bytes.Buffer

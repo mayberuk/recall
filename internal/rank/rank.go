@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/mayberuk/recall/internal/hit"
 	"github.com/mayberuk/recall/internal/schema"
 )
 
@@ -31,11 +32,18 @@ const (
 // windows onto the same sentence at sliding offsets, which reads as six results
 // and is one.
 type Matched struct {
-	schema.Hit
+	// At is where the turn is stored and TextLen how long its text is, which is
+	// what reading it back takes.
+	At      int64
+	TextLen int
 
-	// Occurrences is how many matches the turn holds. Hit is the best of them:
-	// a whole-word match ahead of a match inside a longer word, earliest first.
-	Occurrences int
+	// Offset, Length and Kind are the best of the turn's matches: a whole word
+	// ahead of a match inside a longer word, earliest first. Occurrences is how
+	// many there are.
+	Offset, Length int
+	Kind           schema.MatchKind
+	Terms          int
+	Occurrences    int
 
 	// Signal is what the turn is worth, and is what both the session's score and
 	// the choice of which turns to print are built on.
@@ -44,14 +52,10 @@ type Matched struct {
 
 // Session is one ranked session with its subagent hits folded in. Repo and
 // Branch are the dominant value among its hits, since a session can span both.
-// Hits are ordered oldest first, undated last; Turnwise is the same matches
-// collapsed per turn and ordered by what they are worth.
 type Session struct {
 	ID         string
 	Repo       string
 	Branch     string
-	Hits       []schema.Hit
-	Turnwise   []Matched
 	HitCount   int
 	HitTurns   int // distinct conversation turns the hits occupy: the denominator's floor
 	Turns      int // denominator actually used
@@ -61,6 +65,17 @@ type Session struct {
 	First      time.Time
 	Last       time.Time
 	Dated      bool
+
+	// matched is the turns, oldest first and undated last.
+	set     *hit.Set
+	matched []matched
+}
+
+// matched is one of a session's turns: the hit that stands for it, and the hit
+// that places its best match, which is nearly always the same one.
+type matched struct {
+	rep, best hit.Ref
+	count     uint32
 }
 
 // Result is the ranked outcome. Redundant is how many duplicate record copies
@@ -80,37 +95,92 @@ type Result struct {
 // orders the result by mode. Turns holds conversation turns per session, which
 // must come from the caller: counting tool-result records in the denominator
 // would penalise a session for using tools.
-func Rank(hits []schema.Hit, turns map[string]int, mode Mode) Result {
-	deduped, redundant := Dedup(hits)
+//
+// The result reads the set for as long as it is used.
+func Rank(set *hit.Set, turns map[string]int, mode Mode) Result {
+	who := speakersOf(set)
+	r := ranker{set: set, turns: turns, who: who, folder: newFolder(set, who.tierOf)}
+	for _, refs := range bySession(set) {
+		r.rank(refs)
+	}
+	slices.Sort(r.out.UnknownTurns)
+	r.out.Mode = normalize(mode)
+	sortSessions(r.out.Sessions, r.out.Mode)
+	r.out.Facets = Facets{
+		Repo:   r.repo.facets(set.Name),
+		Author: r.author.facets(func(id uint32) string { return string(who.authors[id]) }),
+		Tier:   r.tier.facets(func(id uint32) string { return string(who.tiers[id]) }),
+		Branch: r.branch.facets(set.Name),
+		Month:  r.month.facets(func(id uint32) string { return r.months.months[id] }),
+	}
+	slices.SortFunc(r.out.Facets.Month, byValue)
+	return r.out
+}
 
-	order := []string{}
-	groups := map[string]*Session{}
-	repos := map[string]map[string]int{}
-	branches := map[string]map[string]int{}
-	hitTurns := map[string]map[string]struct{}{}
-
-	for _, h := range deduped {
-		s := groups[h.Session]
-		if s == nil {
-			s = &Session{ID: h.Session}
-			groups[h.Session] = s
-			order = append(order, h.Session)
-			repos[h.Session] = map[string]int{}
-			branches[h.Session] = map[string]int{}
-			hitTurns[h.Session] = map[string]struct{}{}
+// bySession is the set's hits a session at a time, each session's in the order
+// the search found them.
+func bySession(set *hit.Set) [][]hit.Ref {
+	sizes := make([]int, set.Names())
+	sessions := 0
+	set.Each(func(_ hit.Ref, h *hit.Record) {
+		if sizes[h.Session] == 0 {
+			sessions++
 		}
-		n := Matches(h)
-		s.Hits = append(s.Hits, h)
+		sizes[h.Session]++
+	})
+	all := make([]hit.Ref, set.Len())
+	out := make([][]hit.Ref, 0, sessions)
+	at := make([]int, len(sizes))
+	for id, n := range sizes {
+		if n == 0 {
+			continue
+		}
+		at[id] = len(out)
+		out = append(out, all[:0:n])
+		all = all[n:]
+	}
+	set.Each(func(ref hit.Ref, h *hit.Record) {
+		out[at[h.Session]] = append(out[at[h.Session]], ref)
+	})
+	return out
+}
+
+// ranker ranks a set's sessions one after another, reusing its memory.
+type ranker struct {
+	set    *hit.Set
+	turns  map[string]int
+	who    speakers
+	folder *folder
+	months calendar
+
+	repo, author, tier, branch, month field
+
+	out Result
+}
+
+func (r *ranker) rank(refs []hit.Ref) {
+	s := Session{ID: r.set.Name(r.set.Rec(refs[0]).Session), set: r.set}
+	f := r.folder
+	f.begin(len(refs))
+	conversation := slices.Index(r.who.tiers, schema.TierConversation)
+	for pos, ref := range refs {
+		h := r.set.Rec(ref)
+		n := h.Matches()
+		if f.repeated(refs, pos, h) {
+			r.out.Redundant += n
+			continue
+		}
 		s.HitCount += n
-		if h.Author == schema.AuthorAgent {
+		author, tier := r.who.authorOf[h.Voice], r.who.tierOf[h.Voice]
+		if r.who.authors[author] == schema.AuthorAgent {
 			s.AgentHits += n
 		}
-		repos[h.Session][h.Repo] += n
-		branches[h.Session][h.Branch] += n
-		if h.Tier == schema.TierConversation {
-			hitTurns[h.Session][h.UUID] = struct{}{}
-		}
-		if ts, ok := parseTS(h.TS); ok {
+		r.repo.add(h.Repo, n)
+		r.branch.add(h.Branch, n)
+		r.author.add(author, n)
+		r.tier.add(tier, n)
+		if ts, ok := r.set.Time(h); ok {
+			r.month.add(r.months.month(ts), n)
 			if !s.Dated || ts.Before(s.First) {
 				s.First = ts
 			}
@@ -119,38 +189,144 @@ func Rank(hits []schema.Hit, turns map[string]int, mode Mode) Result {
 			}
 			s.Dated = true
 		}
-	}
-
-	var unknown []string
-	total := 0
-	sessions := make([]Session, 0, len(order))
-	for _, id := range order {
-		s := groups[id]
-		s.Repo = dominant(repos[id])
-		s.Branch = dominant(branches[id])
-		s.HitTurns = len(hitTurns[id])
-		s.Turns, s.TurnsKnown = denominator(turns, id, s.HitTurns)
-		total += s.HitCount
-		s.Turnwise = collapse(s.Hits)
-		s.Score = Score(totalSignal(s.Turnwise), s.Turns)
-		if !s.TurnsKnown {
-			unknown = append(unknown, id)
+		if f.fold(ref, pos, h) && int(tier) == conversation {
+			s.HitTurns++
 		}
-		sessions = append(sessions, *s)
 	}
-	slices.Sort(unknown)
-
-	mode = normalize(mode)
-	sortSessions(sessions, mode)
-
-	return Result{
-		Mode:         mode,
-		Sessions:     sessions,
-		Facets:       facetsOf(deduped),
-		HitCount:     total,
-		Redundant:    redundant,
-		UnknownTurns: unknown,
+	s.Repo, s.Branch = r.repo.dominant(r.set.Name), r.branch.dominant(r.set.Name)
+	for _, facet := range []*field{&r.repo, &r.branch, &r.author, &r.tier, &r.month} {
+		facet.close()
 	}
+
+	s.matched = f.matched()
+	signal := 0.0
+	for i := range s.matched {
+		signal += s.signal(i)
+	}
+	s.Turns, s.TurnsKnown = denominator(r.turns, s.ID, s.HitTurns)
+	s.Score = Score(signal, s.Turns)
+	if !s.TurnsKnown {
+		r.out.UnknownTurns = append(r.out.UnknownTurns, s.ID)
+	}
+	r.out.HitCount += s.HitCount
+	r.out.Sessions = append(r.out.Sessions, s)
+}
+
+// matched is the turns filed since begin, in time order.
+func (f *folder) matched() []matched {
+	slices.SortFunc(f.entries, func(a, b entry) int {
+		if d := f.compareHits(f.set.Rec(a.rep), f.set.Rec(b.rep)); d != 0 {
+			return d
+		}
+		return cmp.Compare(a.pos, b.pos)
+	})
+	out := make([]matched, len(f.entries))
+	for i, e := range f.entries {
+		out[i] = matched{rep: e.rep, best: e.best, count: e.count}
+	}
+	return out
+}
+
+// signal is what the session's i-th matched turn is worth.
+func (s *Session) signal(i int) float64 {
+	rep := s.set.Rec(s.matched[i].rep)
+	author, _ := s.set.Voice(rep.Voice)
+	return Signal(int(rep.Terms), author, s.set.Rec(s.matched[i].best).Kind(), int(rep.TextLen))
+}
+
+func (s *Session) at(i int) Matched {
+	m := s.matched[i]
+	rep, best := s.set.Rec(m.rep), s.set.Rec(m.best)
+	return Matched{
+		At: rep.At, TextLen: int(rep.TextLen),
+		Offset: int(best.Offset), Length: int(best.Length), Kind: best.Kind(),
+		Terms: int(rep.Terms), Occurrences: int(m.count), Signal: s.signal(i),
+	}
+}
+
+// Matched is how many of the session's turns the query matched.
+func (s *Session) Matched() int { return len(s.matched) }
+
+// Best is the session's n most worthwhile matched turns, returned in the order
+// they happened. Taking the first n chronologically is what buried the answer:
+// the injected preamble at the top of a session outranked nothing, it merely
+// came first.
+func (s *Session) Best(n int) []Matched {
+	if n <= 0 {
+		return nil
+	}
+	type worth struct {
+		i      int
+		signal float64
+	}
+	picked := top(n, func(a, b worth) int {
+		if d := cmp.Compare(b.signal, a.signal); d != 0 {
+			return d
+		}
+		return cmp.Compare(s.matched[b.i].count, s.matched[a.i].count)
+	}, func(offer func(worth)) {
+		for i := range s.matched {
+			offer(worth{i, s.signal(i)})
+		}
+	})
+	slices.SortFunc(picked, func(a, b worth) int { return cmp.Compare(a.i, b.i) })
+	out := make([]Matched, len(picked))
+	for i, w := range picked {
+		out[i] = s.at(w.i)
+	}
+	return out
+}
+
+// Passage is one matched turn with the session it came from.
+type Passage struct {
+	Matched
+	Session *Session
+}
+
+// Matched is how many turns the query matched over every session.
+func (r *Result) Matched() int {
+	n := 0
+	for i := range r.Sessions {
+		n += r.Sessions[i].Matched()
+	}
+	return n
+}
+
+// Best is the n most worthwhile turns of every session in one ranking. A turn's
+// own worth leads, because the question is which passage answers it; the
+// session's concentration breaks ties, so a turn from a session that is about
+// the topic beats an identical turn from one that mentioned it once.
+func (r *Result) Best(n int) []Passage {
+	type worth struct {
+		s      *Session
+		i      int
+		signal float64
+	}
+	picked := top(n, func(a, b worth) int {
+		x, y := a.s.matched[a.i], b.s.matched[b.i]
+		if d := cmp.Compare(b.signal, a.signal); d != 0 {
+			return d
+		}
+		if d := cmp.Compare(y.count, x.count); d != 0 {
+			return d
+		}
+		if d := cmp.Compare(b.s.Score, a.s.Score); d != 0 {
+			return d
+		}
+		return a.s.set.CompareStamp(b.s.set.Rec(y.rep), a.s.set.Rec(x.rep))
+	}, func(offer func(worth)) {
+		for i := range r.Sessions {
+			s := &r.Sessions[i]
+			for j := range s.matched {
+				offer(worth{s, j, s.signal(j)})
+			}
+		}
+	})
+	out := make([]Passage, len(picked))
+	for i, w := range picked {
+		out[i] = Passage{Matched: w.s.at(w.i), Session: w.s}
+	}
+	return out
 }
 
 // denominator prefers the caller's count but never lets it fall below the
@@ -213,181 +389,6 @@ func compareDated(a, b Session) int {
 		return 0
 	}
 	return boolCompare(b.Dated, a.Dated)
-}
-
-// collapse folds a session's hits, given in input order, down to one entry per
-// matched turn and sorts the hits time-ordered. An entry prints the best match
-// and counts the rest; it takes the turn its earliest hit in time order came
-// from, and entries follow that order. The caller reorders by Signal when it has
-// to choose which few to show.
-//
-// The best match is chosen before sorting, in input order, because a per-turn
-// hit's best match need not be its earliest: two turns tying on their best
-// match must be settled by where that match sorts, which is by time and then
-// input order, not by where each turn's earliest match sorts.
-func collapse(hits []schema.Hit) []Matched {
-	type entry struct {
-		best  schema.Hit
-		count int
-		pos   int
-	}
-	entries := make([]entry, 0, len(hits))
-	at := make(map[[2]string]int, len(hits))
-	for _, h := range hits {
-		key := [2]string{h.UUID, string(h.Tier)}
-		i, seen := at[key]
-		if !seen {
-			at[key] = len(entries)
-			entries = append(entries, entry{best: h, count: Matches(h), pos: -1})
-			continue
-		}
-		entries[i].count += Matches(h)
-		if better(h, entries[i].best) {
-			entries[i].best = h
-		}
-	}
-
-	sortHits(hits)
-	out := make([]Matched, 0, len(entries))
-	for _, h := range hits {
-		e := &entries[at[[2]string{h.UUID, string(h.Tier)}]]
-		if e.pos >= 0 {
-			continue
-		}
-		e.pos = len(out)
-		m := Matched{Hit: h, Occurrences: e.count}
-		m.Hit.Offset, m.Hit.Length, m.Hit.Match = e.best.Offset, e.best.Length, e.best.Match
-		m.Signal = Signal(m.Hit)
-		out = append(out, m)
-	}
-	return out
-}
-
-// Best is the n most worthwhile matched turns, returned in the order they
-// happened. Taking the first n chronologically is what buried the answer: the
-// injected preamble at the top of a session outranked nothing, it merely came
-// first.
-func Best(matched []Matched, n int) []Matched {
-	if n <= 0 {
-		return nil
-	}
-	if len(matched) <= n {
-		return matched
-	}
-	byWorth := slices.Clone(matched)
-	slices.SortStableFunc(byWorth, func(a, b Matched) int {
-		if d := cmp.Compare(b.Signal, a.Signal); d != 0 {
-			return d
-		}
-		return cmp.Compare(b.Occurrences, a.Occurrences)
-	})
-	keep := make(map[[2]string]bool, n)
-	for _, m := range byWorth[:n] {
-		keep[[2]string{m.UUID, string(m.Tier)}] = true
-	}
-	out := make([]Matched, 0, n)
-	for _, m := range matched {
-		if keep[[2]string{m.UUID, string(m.Tier)}] {
-			out = append(out, m)
-		}
-	}
-	return out
-}
-
-// better prefers the occurrence a reader can act on: a whole word over a match
-// inside a longer word, and the earliest of equals. Called in input order, it
-// settles an exact tie the way a walk in time order would: the older turn wins,
-// and between equally old ones the earlier input.
-func better(a, b schema.Hit) bool {
-	if r := kindRank(a.Match) - kindRank(b.Match); r != 0 {
-		return r > 0
-	}
-	if a.Offset != b.Offset {
-		return a.Offset < b.Offset
-	}
-	return compareTS(a.TS, b.TS) < 0
-}
-
-func kindRank(k schema.MatchKind) int {
-	switch k {
-	case schema.MatchWord:
-		return 2
-	case schema.MatchPrefix:
-		return 1
-	default:
-		return 0
-	}
-}
-
-func totalSignal(matched []Matched) float64 {
-	total := 0.0
-	for _, m := range matched {
-		total += m.Signal
-	}
-	return total
-}
-
-func sortHits(hits []schema.Hit) {
-	slices.SortStableFunc(hits, func(a, b schema.Hit) int {
-		if d := compareTS(a.TS, b.TS); d != 0 {
-			return d
-		}
-		if d := cmp.Compare(a.UUID, b.UUID); d != 0 {
-			return d
-		}
-		return cmp.Compare(lead(a), lead(b))
-	})
-}
-
-// compareTS orders stamps oldest first, undated and unparseable last, and calls
-// two stamps for one instant equal.
-func compareTS(a, b string) int {
-	if a == b {
-		return 0
-	}
-	at, aok := parseTS(a)
-	bt, bok := parseTS(b)
-	if aok != bok {
-		return boolCompare(bok, aok)
-	}
-	if aok {
-		return at.Compare(bt)
-	}
-	return 0
-}
-
-// parseTS answers an empty stamp without time.Parse, whose error is an
-// allocation: a broad query sorted millions of hits from undated turns.
-func parseTS(ts string) (time.Time, bool) {
-	if ts == "" {
-		return time.Time{}, false
-	}
-	t, err := time.Parse(time.RFC3339, ts)
-	if err != nil {
-		return time.Time{}, false
-	}
-	return t, true
-}
-
-// dominant is the most common value, preferring a present one over an absent
-// one at equal count and breaking any remaining tie lexically.
-func dominant(counts map[string]int) string {
-	values := make([]string, 0, len(counts))
-	for v := range counts {
-		values = append(values, v)
-	}
-	slices.Sort(values)
-
-	best := ""
-	found := false
-	for _, v := range values {
-		better := counts[v] > counts[best]
-		unblank := counts[v] == counts[best] && best == "" && v != ""
-		if !found || better || unblank {
-			best, found = v, true
-		}
-	}
-	return best
 }
 
 func boolCompare(a, b bool) int {

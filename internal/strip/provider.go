@@ -68,22 +68,14 @@ func (p *ClaudeCodeProvider) IsTranscript(rel string) bool {
 func (p *ClaudeCodeProvider) NeedsHead() bool { return false }
 
 // Decoder returns the decoder for one transcript file, named relative to
-// Root. It carries no per-file state of its own: p.stripper already
-// accumulates what every worker of the walk saw.
+// Root. What every worker of the walk saw accumulates in p.stripper; the
+// decoder itself remembers only its own file.
 func (p *ClaudeCodeProvider) Decoder(rel string) archiveDecoder {
-	return claudeCodeDecoder{p.stripper}
+	return &claudeCodeDecoder{stripper: p.stripper}
 }
 
 // Observation is what every file this provider has decoded saw, for `recall
 // doctor` to report from the same object it constructed.
 func (p *ClaudeCodeProvider) Observation() Observation {
 	return p.stripper.Observation()
-}
-
-// claudeCodeDecoder holds no state of its own, so every file in a walk gets
-// an equivalent one and the concurrency of that walk is unchanged.
-type claudeCodeDecoder struct{ stripper *Stripper }
-
-func (d claudeCodeDecoder) Turns(rec jsonl.Record) ([]schema.Turn, bool) {
-	return d.stripper.Strip(rec)
 }

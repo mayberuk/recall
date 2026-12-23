@@ -20,6 +20,7 @@ import (
 
 	"github.com/mayberuk/recall/internal/fperr"
 	"github.com/mayberuk/recall/internal/render"
+	"github.com/mayberuk/recall/internal/scan"
 	"github.com/mayberuk/recall/internal/schema"
 	"github.com/mayberuk/recall/internal/style"
 )
@@ -119,34 +120,9 @@ func recap(args []string, out io.Writer) error {
 		return err
 	}
 
-	tiers := []schema.Tier{schema.TierConversation}
-	var turns []schema.Turn
-	var id string
-	var pick string
-	var c *corpus
-	if len(words) == 1 {
-		if c, err = openCorpus(cmd.noUpdate, tiers, nil); err != nil {
-			return err
-		}
-		if id, err = resolveSession(c.turns, words[0]); err != nil {
-			return err
-		}
-		turns = recapTurns(c.turns, id)
-	} else {
-		scope := scopeOf(&searchFlags{SearchFlags: SearchFlags{All: cmd.all, Repo: cmd.repo}})
-		if c, err = openCorpus(cmd.noUpdate, tiers, &scope); err != nil {
-			return err
-		}
-		selves := recapCallers(cmd.includeSelf)
-		pick = recapPickNote(scope, cmd.includeSelf, selves)
-		if id = newestSession(inScope(c.turns, scope), selves...); id == "" {
-			return fperr.New(fperr.NotFound, "no session to recap %s — name one, or --all reaches the machine", scopeWords(scope))
-		}
-		all := c.everyTurn()
-		if c.loadErr != nil {
-			return c.loadErr
-		}
-		turns = recapTurns(all, id)
+	id, turns, pick, c, err := recapSession(cmd, words)
+	if err != nil {
+		return err
 	}
 	if len(turns) == 0 {
 		return fperr.New(fperr.NotFound, "session %s has no conversation turns to recap", id)
@@ -213,6 +189,43 @@ func recap(args []string, out io.Writer) error {
 		return modelErr
 	}
 	return nil
+}
+
+// recapSession picks the session to recap and reads it, along with the footer's
+// account of the choice when none was named. The archive is closed again before
+// it returns: the model command that follows can take minutes.
+func recapSession(cmd *recapCmd, words []string) (id string, turns []schema.Turn, pick string, c *corpus, err error) {
+	tiers := []schema.Tier{schema.TierConversation}
+	if len(words) == 1 {
+		if c, err = openCorpus(cmd.noUpdate, tiers, nil); err != nil {
+			return "", nil, "", nil, err
+		}
+		defer c.close()
+		found, err := resolveSession(c.src, words[0])
+		if err != nil {
+			return "", nil, "", nil, err
+		}
+		turns, err = recapTurns(c.src, found.id, found.holds)
+		return found.id, turns, "", c, err
+	}
+	scope := scopeOf(&searchFlags{SearchFlags: SearchFlags{All: cmd.all, Repo: cmd.repo}})
+	if c, err = openCorpus(cmd.noUpdate, tiers, &scope); err != nil {
+		return "", nil, "", nil, err
+	}
+	defer c.close()
+	selves := recapCallers(cmd.includeSelf)
+	if id, err = newestSession(c.src, selves...); err != nil {
+		return "", nil, "", nil, err
+	}
+	if id == "" {
+		return "", nil, "", nil, fperr.New(fperr.NotFound, "no session to recap %s — name one, or --all reaches the machine", scopeWords(scope))
+	}
+	every, err := c.everything()
+	if err != nil {
+		return "", nil, "", nil, err
+	}
+	turns, err = recapTurns(every, id, nil)
+	return id, turns, recapPickNote(scope, cmd.includeSelf, selves), c, err
 }
 
 func renderRecap(view render.Recap, g *Globals, pal style.Palette) ([]byte, error) {
@@ -299,37 +312,14 @@ func isDialogue(t schema.Turn) bool {
 // orders by timestamp text, which is the order of time only while every record
 // shares a zone; the newest request decides the facts, so the order is by
 // instant here. A timestamp that does not parse sorts first.
-func recapTurns(turns []schema.Turn, id string) []schema.Turn {
-	out := sessionTurns(turns, id)
+func recapTurns(src scan.Source, id string, pick func(block int) bool) ([]schema.Turn, error) {
+	out, err := sessionTurns(src, id, pick)
 	slices.SortStableFunc(out, func(a, b schema.Turn) int {
 		x, _ := instant(a.TS)
 		y, _ := instant(b.TS)
 		return x.Compare(y)
 	})
-	return out
-}
-
-// newestSession is the session whose main thread spoke last, other than the
-// callers' own: recapping the session that asked would answer "where are we"
-// with itself. A session with no conversation turn is passed over.
-func newestSession(turns []schema.Turn, selves ...string) string {
-	latest := map[string]time.Time{}
-	for i := range turns {
-		t := &turns[i]
-		if t.Session == "" || slices.Contains(selves, t.Session) || !isDialogue(*t) {
-			continue
-		}
-		if at, ok := instant(t.TS); ok && at.After(latest[t.Session]) {
-			latest[t.Session] = at
-		}
-	}
-	best, bestAt := "", time.Time{}
-	for id, at := range latest {
-		if at.After(bestAt) || (at.Equal(bestAt) && id > best) {
-			best, bestAt = id, at
-		}
-	}
-	return best
+	return out, err
 }
 
 var agentNames = map[schema.Agent]string{

@@ -4,6 +4,58 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- **Memory no longer grows with the archive.** Every command used to read whole tier files into
+  memory; now a pass reads 256 KB blocks into buffers it reuses, keeps 80 bytes for each matching
+  turn, and reads back the text of only the turns it prints. Answers are unchanged, byte for byte,
+  but for the count corrected below and, in a search over several agents, hits that tie: those now
+  come agent by agent.
+  Peak memory, 1.5.0 against this:
+
+  | | 1.4 GB archive | 5.3 GB archive |
+  |---|---:|---:|
+  | `find memory --all` | 743 → 51 MB | 2.8 GB → 58 MB |
+  | `find auth --all --results` with two `--not` terms | 1.3 GB → 56 MB | 5.1 GB → 58 MB |
+  | `find a --all --results --tools`, which matches nearly every turn | 1.6 GB → 78 MB | 6.2 GB → 189 MB |
+  | `show <session> --results` | 1.1 GB → 35 MB | |
+  | `recall mcp serve`, 20 s after six calls | 2.0 GB → 21 MB | |
+
+- **A first build works in bounded memory too.** Transcripts are read in parallel with at most 64 MB
+  of text waiting to be archived, and what is new is sorted in 64 MB runs on disk, beside the
+  archive, and merged. A 5.2 GB session store peaks at about 400 MB where it took 3.0 GB. `recall doctor`
+  streams its checks and its rebuild the same way.
+- **The MCP server gives memory back.** One second after the last call it returns what the answer
+  used to the system. A client keeps a server running for every open session, so this was paid many
+  times over.
+- **Text a transcript already holds is not archived a second time.** Claude Code writes
+  `api-request-blob` records that repeat earlier messages and tool results. A block of text the
+  same file held within the previous 1 MB is now left out of them, so it no longer turns up as a
+  second hit, and a 5.2 GB session store archives to 1.02 GB instead of 1.39 GB. Text those
+  records alone carry, such as system reminders, is still archived, and nothing already archived
+  is removed.
+- **A repair keeps every turn that can still be read.** A tier file that had lost its end, or whose
+  block table was damaged, was rebuilt from nothing, dropping every turn whose transcript was gone,
+  and one damaged spot could leave made-up turns behind it. `recall doctor` now goes by the turns
+  themselves: it keeps each one the damage did not touch. An ordinary update that meets damage in a
+  tier it has to rewrite stops and says so, where it used to drop the turns past it.
+
+### Fixed
+
+- **A build of a store with one very long transcript no longer holds every other one in memory
+  while it waits.**
+- **Skipped turns are counted once.** A search that found nothing, or not everything, reads the
+  archive again for words close to the query, and the footer added up the turns of your own session
+  and of recall's own output on every pass: "6 turns were skipped" could mean two.
+- **A disk error while reading the archive is reported as one.** It passed for damage, and the update
+  that followed could archive the turns it had failed to read a second time.
+- **A server's first search sees turns another process has just archived.** It could miss them until
+  its second.
+- **Suggestions for a misspelt word do not depend on the number of cores.** They could, when more than
+  4,096 different words came close to it.
+
 ## [1.5.0] - 2026-12-20
 
 ### Added

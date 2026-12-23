@@ -10,6 +10,7 @@ import (
 
 	"github.com/mayberuk/recall/internal/fperr"
 	"github.com/mayberuk/recall/internal/render"
+	"github.com/mayberuk/recall/internal/scan"
 	"github.com/mayberuk/recall/internal/schema"
 )
 
@@ -59,7 +60,8 @@ func resume(args []string, out, errw io.Writer) error {
 	if err != nil {
 		return err
 	}
-	view, err := resumeView(c.turns, words[0])
+	defer c.close()
+	view, err := resumeView(c.src, words[0])
 	if err != nil {
 		return err
 	}
@@ -93,12 +95,16 @@ func oneLineSafe(r render.Resume) error {
 	return nil
 }
 
-func resumeView(turns []schema.Turn, prefix string) (render.Resume, error) {
-	id, err := resolveSession(turns, prefix)
+func resumeView(src scan.Source, prefix string) (render.Resume, error) {
+	found, err := resolveSession(src, prefix)
 	if err != nil {
 		return render.Resume{}, err
 	}
-	session := sessionTurns(turns, id)
+	id := found.id
+	session, err := sessionTurns(src, id, found.holds)
+	if err != nil {
+		return render.Resume{}, err
+	}
 	agent, cwd := resumeOrigin(session)
 
 	base, ok := resumeArgv[agent]

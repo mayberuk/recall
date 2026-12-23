@@ -36,9 +36,10 @@ func init() {
 }
 
 // softMemoryLimit stops the collector letting the heap reach twice what is live
-// before it runs; a 4 GiB limit took a 16.4 GB whole-archive peak to 9.9 GB.
+// before it runs. Only a build comes near it: archiving a 5.2 GB store peaked at
+// 615 MB under a 2 GiB limit, 420 MB under this one, and no lower under 256 MiB.
 // GOMEMLIMIT, when set, wins.
-const softMemoryLimit = 2 << 30
+const softMemoryLimit = 384 << 20
 
 func main() {
 	if os.Getenv("GOMEMLIMIT") == "" {

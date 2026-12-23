@@ -126,9 +126,8 @@ type drops struct{ self, recall int }
 // dropCounts is drops as the scan's parallel workers bump it.
 type dropCounts struct{ self, recall atomic.Int64 }
 
-// snapshot is what the exclusions have removed so far. A caller takes one right
-// after the search it wants to report on, because the same predicate runs again
-// for the wider probe and for the terms-nearby survey.
+// snapshot is what the exclusions have removed so far, from every search that was
+// given keep.
 func (f filter) snapshot() drops {
 	if f.dropped == nil {
 		return drops{}
@@ -141,7 +140,10 @@ func (f filter) empty() bool {
 		f.since.IsZero() && f.until.IsZero() && f.self == "" && !f.dropRecall
 }
 
-// keep is the predicate handed to the scanner, or nil when nothing narrows.
+// keep is the predicate handed to the scanner, or nil when nothing narrows. It
+// counts what the default exclusions reject. again answers the same and counts
+// nothing: it is for reading turns a second time, and for the wider probe, whose
+// turns are not what the caller asked about.
 func (f *filter) keep() func(*schema.Turn) bool {
 	if f.empty() {
 		return nil
@@ -149,6 +151,17 @@ func (f *filter) keep() func(*schema.Turn) bool {
 	if f.dropped == nil {
 		f.dropped = &dropCounts{}
 	}
+	return f.accepts(f.dropped)
+}
+
+func (f *filter) again() func(*schema.Turn) bool {
+	if f.empty() {
+		return nil
+	}
+	return f.accepts(&dropCounts{})
+}
+
+func (f *filter) accepts(dropped *dropCounts) func(*schema.Turn) bool {
 	return func(t *schema.Turn) bool {
 		switch {
 		case f.author != "" && t.Author != f.author:
@@ -160,10 +173,10 @@ func (f *filter) keep() func(*schema.Turn) bool {
 		case f.session != "" && !strings.HasPrefix(t.Session, f.session):
 			return false
 		case f.self != "" && t.Session == f.self:
-			f.dropped.self.Add(1)
+			dropped.self.Add(1)
 			return false
 		case f.dropRecall && isRecallOutput(t):
-			f.dropped.recall.Add(1)
+			dropped.recall.Add(1)
 			return false
 		}
 		if (f.since.IsZero() && f.until.IsZero()) || t.TS == "" {

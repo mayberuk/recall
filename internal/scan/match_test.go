@@ -2,6 +2,7 @@ package scan
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/mayberuk/recall/internal/schema"
@@ -90,14 +91,16 @@ func TestNewTermSuppressesSynonymsUnderExactAndInAPhrase(t *testing.T) {
 	}
 }
 
-// collect needs the expanded signal to sort one term's spans: two needles can
-// otherwise return them out of offset order.
-func TestCompileMarksTheMatcherExpandedForATableWord(t *testing.T) {
-	if m := compile(Query{Text: "database"}); !m.expanded {
-		t.Error("compiling a table word did not set matcher.expanded")
+// A table word is searched under two needles, and hits are promised in the order
+// they stand in the turn, not one spelling after the other.
+func TestTwoSpellingsOfOneTermAreFoundInTextOrder(t *testing.T) {
+	turns := []schema.Turn{turn("s1", schema.TierConversation, "db, database, db, database")}
+	var got []int
+	for _, h := range Search(turns, Query{Text: "database"}).Hits {
+		got = append(got, h.Offset)
 	}
-	if m := compile(Query{Text: "wallet"}); m.expanded {
-		t.Error("compiling a non-table word set matcher.expanded")
+	if want := []int{0, 4, 14, 18}; !slices.Equal(got, want) {
+		t.Errorf("hits at %v, want %v", got, want)
 	}
 }
 

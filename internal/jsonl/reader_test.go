@@ -227,3 +227,43 @@ func TestCloseOnAnInMemoryReaderIsANoOp(t *testing.T) {
 		t.Errorf("Close() on an in-memory reader = %v, want nil", err)
 	}
 }
+
+// Closed readers hand their buffers on, so one that is used after its close must
+// not find itself reading another file.
+func TestAClosedReaderYieldsNothing(t *testing.T) {
+	dir := t.TempDir()
+	paths := []string{filepath.Join(dir, "a.jsonl"), filepath.Join(dir, "b.jsonl")}
+	for _, p := range paths {
+		if err := os.WriteFile(p, []byte("{\"from\":\""+filepath.Base(p)+"\"}\n{\"n\":2}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := Open(paths[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.Next() {
+		t.Fatal("the first file yielded nothing")
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, err := Open(paths[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	if first.Next() {
+		t.Errorf("a closed reader went on to %q", first.Line().Bytes)
+	}
+	if first.Close() == nil {
+		t.Error("closing twice reported no error")
+	}
+	if !second.Next() {
+		t.Fatal("the second file yielded nothing")
+	}
+	rec, ok := second.Record()
+	if !ok || rec.Get("from").String() != "b.jsonl" {
+		t.Errorf("the second reader read %q", second.Line().Bytes)
+	}
+}

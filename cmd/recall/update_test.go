@@ -146,8 +146,7 @@ func TestUpdateRecordsWhatItLearnedForTheOtherVerbs(t *testing.T) {
 // --max-bytes cap, the budget-fitting search and the differential baseline all
 // count bytes on stdout, so a notice there would corrupt all four.
 func TestTheUpdateNoticeNeverReachesStdout(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("RECALL_HOME", home)
+	_, home := harnessAt(t)
 	t.Setenv(update.SilenceEnv, "")
 	atVersion(t, "v1.1.0")
 	if err := update.Save(home, update.State{Latest: "v9.9.9"}); err != nil {

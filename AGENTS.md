@@ -13,6 +13,7 @@ go build -o recall ./cmd/recall     # or: make build   (CGO_ENABLED=0)
 go test ./...                       # every change
 go test -race ./...                 # anything touching the archive writer or the corpus walk
 go test ./tests/differential/       # anything meant to be output-neutral
+go test ./tests/memory/             # anything that reads or writes the archive (Linux)
 make cross                          # 8 targets, incl. the two with no assembly path
 ./scripts/demo.sh                   # rebuild the output quoted in README and docs/examples.md
 ```
@@ -31,6 +32,9 @@ CI runs exactly these.
 - **Go 1.25 is the floor**, because the MCP SDK declares it. Do not raise it further without cause.
 - **Do not edit `bench/RESULTS.md` or the allocation baseline by hand.** They are generated:
   `make bench` and `make bench-baseline`.
+- **A turn read from the archive borrows its reader's buffer.** Its strings are overwritten by the
+  next block, so clone what you keep (`Turn.Clone`, `strings.Clone`). That includes a map key you
+  assign to when it is already present: Go swaps in the new string.
 - **Output-neutral means byte-identical.** `tests/differential` builds the binary from the
   `perf-baseline` tag and requires matching stdout, stderr and exit code. If you changed an
   answer on purpose, say so in the PR and update the baseline deliberately.
@@ -66,9 +70,11 @@ A test that would pass against wrong behaviour is not coverage. Specifically:
 | `internal/scan` | the linear search, incl. hand-written arm64/amd64 fold assembly |
 | `internal/archive` | the tiered store, cursors, dedup, multi-agent groups |
 | `internal/strip` | per-agent transcript decoding; each agent registers a `Provider` |
+| `internal/hit` | the 80-byte record a search keeps for each matching turn |
 | `internal/render` | every output form: text, `--json`, `--format jsonl`, the `──` footer |
 | `internal/mcp` | the MCP server, its five tools, and the client install recipes |
 | `tests/differential` | byte-for-byte comparison against the `perf-baseline` tag |
+| `tests/memory` | peak memory of the built binary against fixed limits |
 | `scripts/demo` | the fixed corpus behind every example in the docs |
 
 Depth on any of this: [CONTRIBUTING.md](CONTRIBUTING.md). Where a decision is load-bearing it is

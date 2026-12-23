@@ -67,9 +67,11 @@ func find(args []string, out, errOut io.Writer) error {
 		return err
 	}
 
-	s := corp.search(q, f, rank.Concentration)
-	if corp.loadErr != nil {
-		return corp.loadErr
+	defer corp.close()
+
+	s, err := corp.search(q, f, rank.Concentration)
+	if err != nil {
+		return err
 	}
 	view := render.Find{
 		Verb:      "find",
@@ -89,7 +91,10 @@ func find(args []string, out, errOut io.Writer) error {
 		if sz.brief {
 			hits = 0
 		}
-		sessions, limits := sessionViews(s.ranked.Sessions, sz.limit, hits)
+		sessions, limits, err := corp.sessionViews(s.ranked.Sessions, sz.limit, hits)
+		if err != nil {
+			return nil, err
+		}
 		if sz.brief {
 			// Brief prints no hit lines, so a cap on them is noise. The cap on
 			// sessions is not: a list cut to ten of seventy-seven with nothing
@@ -101,9 +106,8 @@ func find(args []string, out, errOut io.Writer) error {
 		}
 		view.Sessions = sessions
 		if len(sessions) == 0 {
-			view.Elsewhere, view.Terms = corp.elsewhere(q, f, s.scope)
-			if corp.loadErr != nil {
-				return nil, corp.loadErr
+			if view.Elsewhere, view.Terms, err = corp.elsewhere(q, f, s.scope); err != nil {
+				return nil, err
 			}
 			if len(view.Terms) == 0 && len(view.Elsewhere) == 0 {
 				view.Terms = termViews(s.scan.Terms)

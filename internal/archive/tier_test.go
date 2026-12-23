@@ -2,6 +2,7 @@ package archive
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -180,6 +181,17 @@ func TestAnUnknownTierIsFiledWhereEverySearchLooks(t *testing.T) {
 		if turn.Tier != mystery {
 			t.Errorf("tier label became %q; the record's own tier must survive the file it was filed in", turn.Tier)
 		}
+	}
+
+	v := openView(t, s)
+	if got := v.Unknown(); len(got) != 0 {
+		t.Errorf("the view names %v before it has read a turn", got)
+	}
+	if _, err := readBlocks(blocksOf(t, v, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if got := v.Unknown(); !slices.Equal(got, []string{string(mystery)}) {
+		t.Errorf("after reading them the view names %v as unknown, want %s once", got, mystery)
 	}
 }
 

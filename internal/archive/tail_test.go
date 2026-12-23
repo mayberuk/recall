@@ -1,10 +1,13 @@
 package archive
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"math/rand/v2"
 	"os"
-	"reflect"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -14,6 +17,7 @@ import (
 
 	"github.com/mayberuk/recall/internal/fixtures"
 	"github.com/mayberuk/recall/internal/schema"
+	"github.com/mayberuk/recall/internal/strip"
 )
 
 // keepTail makes every update carry a tail, however small the archive.
@@ -176,6 +180,64 @@ func TestAServedReaderSeesATailCommittedSince(t *testing.T) {
 	sameTurns(t, "a served reader after a tail", after, mustTurns(t, cold))
 }
 
+// The process that wrote the archive knows of no tail. That stops being true when
+// another process commits one, before the first read as much as after it.
+func TestAWritersFirstReadSeesATailCommittedSince(t *testing.T) {
+	root, file := crashCorpus(t)
+	a := newStore(t, root)
+	mustUpdate(t, a)
+
+	keepTail(t)
+	b := storeWith(t, root, a.dir, stubStrip)
+	appendRecord(t, file, grownRecord(crashSess, "u2", "2026-08-09T10:00:01.000Z", "bravo"))
+	mustUpdate(t, b)
+	if len(tailFiles(t, b)) == 0 {
+		t.Fatal("the update wrote no tail")
+	}
+	var texts []string
+	for _, turn := range mustTurns(t, a) {
+		texts = append(texts, turn.Text)
+	}
+	if want := []string{"alpha", "bravo"}; !slices.Equal(texts, want) {
+		t.Errorf("the first read gave %q, want %q", texts, want)
+	}
+}
+
+// A session can be named by the very bytes another record is recognised by. The
+// index holding that session says nothing about the record.
+func TestASessionNamedLikeARecordDoesNotHideIt(t *testing.T) {
+	const odd = `s\u0000u\u0000conversation`
+	say := func(session, uuid, text string) string {
+		return fmt.Sprintf(`{"type":"assistant","sessionId":"%s","uuid":%q,"message":{"content":%q}}`, session, uuid, text)
+	}
+	root := tinyCorpus(t, map[string]string{"-p/x.jsonl": say(odd, "a", "alpha")})
+	file := filepath.Join(root, "-p", "x.jsonl")
+	s := storeDecodedBy(t, root, t.TempDir(), strip.ClaudeCode())
+	mustUpdate(t, s)
+	if got := mustTurns(t, s); len(got) != 1 || recordDigest(&entry{Turn: schema.Turn{Session: "s", UUID: "u", Tier: schema.TierConversation}}) != digestString(got[0].Session) {
+		t.Fatalf("the session is not named like the record: %+v", got)
+	}
+
+	keepTail(t)
+	appendRecord(t, file, say(odd, "b", "bravo"))
+	appendRecord(t, file, say("s", "u", "unique"))
+	mustUpdate(t, s)
+	foldNext(t)
+	appendRecord(t, file, say("z", "z", "charlie"))
+	mustUpdate(t, s)
+	if n := len(tailFiles(t, s)); n != 0 {
+		t.Fatalf("%d tails are left, so nothing was folded", n)
+	}
+	var texts []string
+	for _, turn := range mustTurns(t, s) {
+		texts = append(texts, turn.Text)
+	}
+	slices.Sort(texts)
+	if want := []string{"alpha", "bravo", "charlie", "unique"}; !slices.Equal(texts, want) {
+		t.Errorf("after the fold the archive holds %q, want %q", texts, want)
+	}
+}
+
 // A fold writes the new base before it removes the tail. A reader that opened
 // the tail first and the base after sees each folded turn twice, and must
 // return it once; the next update must clear the leftover tail.
@@ -271,9 +333,11 @@ func TestAnUntrustedKeyIndexIsRebuiltAndStillDedups(t *testing.T) {
 	if !ok {
 		t.Fatal("metadata did not load")
 	}
-	if _, ok := s.loadKeys(m); !ok {
-		t.Error("the rebuilt key index was not written back for the next update")
+	keys, _, ok := s.openKeys(m, [keySets][]digest{})
+	if !ok {
+		t.Fatal("the rebuilt key index was not written back for the next update")
 	}
+	keys.close()
 }
 
 // A turn with no uuid has no dedup key, so a whole-file re-read archives it
@@ -417,67 +481,44 @@ func split2(r *rand.Rand, all []entry) (base, tail []entry) {
 			base = append(base, e)
 		}
 	}
-	slices.SortFunc(base, compare)
-	slices.SortFunc(tail, compare)
+	sortEntries(base)
+	sortEntries(tail)
 	return base, tail
 }
 
-func TestCompactTierWritesWhatEncodeTierWritesOfBothSorted(t *testing.T) {
+// Folding streams the base and what is new through once to measure and once to
+// write. What comes out must be the file encoding both in one sorted slice makes,
+// to the byte, or two archives of one corpus would differ by how they grew.
+func TestAFoldWritesTheFileOneSortedSliceWould(t *testing.T) {
 	shrinkBlocks(t, 512)
 	r := rand.New(rand.NewPCG(1, 2))
 	for round := range 40 {
-		all := randomEntries(r, 1+r.IntN(300))
-		base, tail := split2(r, all)
-		s := newStore(t, t.TempDir())
-		if len(base) > 0 || round%2 == 0 {
-			blob, _ := encodeTier(base)
-			if err := os.WriteFile(s.TierPath(schema.TierConversation), blob, 0o644); err != nil {
-				t.Fatal(err)
-			}
+		base, tail := split2(r, randomEntries(r, 1+r.IntN(300)))
+		if round%7 == 0 {
+			base = nil
 		}
-
-		st, err := s.compactTier(schema.TierConversation, tail)
-		if err != nil {
-			t.Fatalf("round %d: compactTier: %v", round, err)
-		}
-		both := slices.Concat(base, tail)
-		slices.SortFunc(both, compare)
-		want, kept := encodeTier(both)
-		got := tierFileBytes(t, s.TierPath(schema.TierConversation))
-		if string(got) != string(want) {
-			t.Fatalf("round %d: compactTier wrote %d bytes that differ from encodeTier's %d", round, len(got), len(want))
-		}
-		if st.Bytes != int64(len(want)) || st.Turns != kept || st.Checksum != checksum(want) {
-			t.Errorf("round %d: state %+v, want %d bytes, %d turns, checksum %s", round, st, len(want), kept, checksum(want))
-		}
-	}
-}
-
-func TestMergeTailOrdersTurnsAsOneSortedFileWould(t *testing.T) {
-	r := rand.New(rand.NewPCG(3, 4))
-	for round := range 40 {
-		all := randomEntries(r, 1+r.IntN(200))
-		base, tail := split2(r, all)
 		baseBlob, _ := encodeTier(base)
-		var baseTurns []schema.Turn
-		var seqs []int32
-		walkFrames(baseBlob, func(e *entry, _ []byte) {
-			baseTurns = append(baseTurns, e.Turn)
-			seqs = append(seqs, int32(e.Seq))
-		})
-		tailBlob, _ := encodeTier(tail)
-		var tailEntries []entry
-		walkFrames(tailBlob, func(e *entry, _ []byte) { tailEntries = append(tailEntries, *e) })
-
-		both := slices.Concat(base, tail)
-		slices.SortFunc(both, compare)
-		bothBlob, _ := encodeTier(both)
-		var want []schema.Turn
-		walkFrames(bothBlob, func(e *entry, _ []byte) { want = append(want, e.Turn) })
-
-		got := mergeTail(baseTurns, seqs, tailEntries)
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("round %d: merged %d turns, one sorted file holds %d, or in another order", round, len(got), len(want))
+		marks, _, _ := parseHeader(baseBlob, int64(len(baseBlob)))
+		streams := func() []stream {
+			return []stream{&blockReader{r: bytes.NewReader(baseBlob), marks: marks}, &listStream{list: tail}}
+		}
+		l, err := measure(streams(), nil)
+		if err != nil {
+			t.Fatalf("round %d: measure: %v", round, err)
+		}
+		path := filepath.Join(t.TempDir(), "tier")
+		st, err := l.write(path, streams(), func() {})
+		if err != nil {
+			t.Fatalf("round %d: write: %v", round, err)
+		}
+		want, kept := encodeTier(sortedUnion(base, tail))
+		got := tierFileBytes(t, path)
+		if !bytes.Equal(got, want) {
+			t.Fatalf("round %d: wrote %d bytes that differ from the reference's %d", round, len(got), len(want))
+		}
+		sum := sha256.Sum256(want)
+		if st.Bytes != int64(len(want)) || st.Turns != kept || st.Checksum != hex.EncodeToString(sum[:]) || l.size() != int64(len(want)) {
+			t.Errorf("round %d: state %+v and size %d, want %d bytes, %d turns", round, st, l.size(), len(want), kept)
 		}
 	}
 }

@@ -109,8 +109,9 @@ func TestRealCorpusInternalConsistency(t *testing.T) {
 	}
 	files := realCorpus(t)
 
-	s := New()
+	s := ClaudeCode()
 	bytes := map[schema.Tier]int64{}
+	var requested int64
 	turns := map[schema.Tier]int{}
 	authors := map[schema.Author]int{}
 	human := map[string]bool{}
@@ -121,21 +122,27 @@ func TestRealCorpusInternalConsistency(t *testing.T) {
 		if err != nil {
 			continue
 		}
+		dec := s.Decoder(path)
 		for r.Next() {
 			rec, ok := r.Record()
 			if !ok {
 				continue
 			}
 			raw += int64(len(rec.Raw()))
-			out, produced := s.Strip(rec)
+			out, produced := dec.Turns(rec)
+			// Claude Code gives a request record no uuid of its own.
+			named := rec.Type() != requestRecord
 			if produced != (len(out) > 0) {
-				t.Fatalf("%s: Strip reported produced=%v with %d turns", path, produced, len(out))
+				t.Fatalf("%s: Turns reported produced=%v with %d turns", path, produced, len(out))
 			}
 			for _, turn := range out {
 				bytes[turn.Tier] += int64(len(turn.Text))
+				if !named && turn.Tier == schema.TierConversation {
+					requested += int64(len(turn.Text))
+				}
 				turns[turn.Tier]++
 				authors[turn.Author]++
-				if turn.UUID == "" || turn.Session == "" || turn.Text == "" {
+				if turn.UUID == "" && named || turn.Session == "" || turn.Text == "" {
 					t.Fatalf("%s: turn %#v is missing an identifying field", path, turn)
 				}
 				if turn.Repo != "" {
@@ -167,8 +174,10 @@ func TestRealCorpusInternalConsistency(t *testing.T) {
 	}
 	// The funnel's premise: the conversation tier searched by default is a small
 	// slice of the store. If it ever approaches the raw size, something payload
-	// shaped has leaked into it.
-	if conv := bytes[schema.TierConversation]; conv > raw/20 {
+	// shaped has leaked into it. What requests add, reminders mostly, is counted
+	// apart: it is kept on purpose and is as large as everything else together.
+	t.Logf("%.1f MB of the conversation tier is from requests", mb(requested))
+	if conv := bytes[schema.TierConversation] - requested; conv > raw/20 {
 		t.Errorf("conversation tier is %.1f MB of %.0f MB raw, over the 5%% the funnel measures", mb(conv), mb(raw))
 	}
 	if len(human) > obs.Typed+obs.CommandArgs {

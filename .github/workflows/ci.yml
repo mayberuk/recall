@@ -130,10 +130,11 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
         run: go build -o /tmp/recall-${{ matrix.goos }}-${{ matrix.goarch }} ./cmd/recall
 
-  # The differential harness builds the binary from the perf-baseline tag and
-  # requires byte-identical output from this tree. fetch-depth 0 is what makes it
-  # run at all: the default single-commit checkout carries no tags, so the ref
-  # would not resolve and the harness would skip while reporting success.
+  # Both harnesses here build an older binary from a tag. The differential one
+  # requires byte-identical output from this tree; the memory one requires that
+  # the older release breaks the limits this tree keeps. fetch-depth 0 is what
+  # makes them run at all: the default single-commit checkout carries no tags, so
+  # the ref would not resolve and they would skip while reporting success.
   differential:
     runs-on: ubuntu-latest
     steps:
@@ -161,6 +162,14 @@ jobs:
           fi
           if grep -q '^--- SKIP\|    --- SKIP' /tmp/diff.log; then
             echo "::error::the differential harness skipped instead of running; the baseline ref did not resolve" >&2
+            exit 1
+          fi
+      - name: memory stays within its limits
+        run: |
+          set -o pipefail
+          go test -count=1 -v ./tests/memory/ 2>&1 | tee /tmp/memory.log
+          if grep -q '^--- SKIP\|    --- SKIP' /tmp/memory.log; then
+            echo "::error::a memory check skipped instead of running; the control release did not resolve" >&2
             exit 1
           fi
 

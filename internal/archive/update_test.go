@@ -191,9 +191,9 @@ func TestDedupByRecordUUID(t *testing.T) {
 		}
 	}
 
-	entries, ok := s.loadEntries()
-	if !ok {
-		t.Fatal("archive did not load")
+	var entries []entry
+	for _, tier := range tierFiles {
+		entries = append(entries, decodeAll(t, tierBytes(t, s, tier))...)
 	}
 	seen := map[string]bool{}
 	for _, e := range entries {
@@ -804,15 +804,30 @@ func TestArchiveIntactDetectsACursorChangedBehindItsChecksum(t *testing.T) {
 	}
 }
 
+// emptyIntake is what a first build commits from before it has read anything.
+func emptyIntake(t *testing.T, s *Store) *intakeOf {
+	t.Helper()
+	st, _, err := s.loadHeld(meta{}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := s.intake(st)
+	t.Cleanup(func() { in.fresh.close(); st.close() })
+	return in
+}
+
 // TestCommitSkipsContentBoundsForAnUnparseableTimestamp is the one entry field
 // commit does not trust blindly: a turn whose TS does not parse must not move
 // either content boundary, rather than panic or silently normalize it.
 func TestCommitSkipsContentBoundsForAnUnparseableTimestamp(t *testing.T) {
 	s := newStore(t, t.TempDir())
-	entries := []entry{{Turn: schema.Turn{Session: "s", UUID: "u", TS: "not-a-timestamp", Text: "x"}}}
+	in := emptyIntake(t, s)
+	if err := in.take([]arrival{{entry: entry{Turn: schema.Turn{Session: "s", UUID: "u", TS: "not-a-timestamp", Text: "x"}}}}); err != nil {
+		t.Fatal(err)
+	}
 	now := marksets{mark: map[string]int64{}, mtime: map[string]int64{}, oldest: map[string]int64{}}
 
-	res, err := s.commit(Result{}, Coverage{}, meta{}, &held{}, entries, now, true, map[schema.Tier]bool{schema.TierConversation: true})
+	res, err := s.commit(Result{}, Coverage{}, meta{}, in, now, true)
 	if err != nil {
 		t.Fatalf("commit: %v", err)
 	}
@@ -833,7 +848,7 @@ func TestCommitStopsAtTheFirstWriteFailureAndWritesNothingAfterIt(t *testing.T) 
 	}
 	now := marksets{mark: map[string]int64{}, mtime: map[string]int64{}, oldest: map[string]int64{}}
 
-	if _, err := s.commit(Result{}, Coverage{}, meta{}, &held{}, nil, now, true, map[schema.Tier]bool{}); err == nil {
+	if _, err := s.commit(Result{}, Coverage{}, meta{}, emptyIntake(t, s), now, true); err == nil {
 		t.Fatal("commit succeeded writing metadata over a directory")
 	}
 	if _, err := os.Stat(s.CursorPath()); err == nil {
@@ -853,7 +868,7 @@ func TestCommitStopsAtAWriteCursorFailure(t *testing.T) {
 	}
 	now := marksets{mark: map[string]int64{}, mtime: map[string]int64{}, oldest: map[string]int64{}}
 
-	if _, err := s.commit(Result{}, Coverage{}, meta{}, &held{}, nil, now, true, map[schema.Tier]bool{}); err == nil {
+	if _, err := s.commit(Result{}, Coverage{}, meta{}, emptyIntake(t, s), now, true); err == nil {
 		t.Fatal("commit succeeded writing the cursor over a directory")
 	}
 	if _, err := os.Stat(s.ChecksumsPath()); err == nil {
@@ -870,7 +885,7 @@ func TestCommitPropagatesAWriteChecksumsFailure(t *testing.T) {
 	}
 	now := marksets{mark: map[string]int64{}, mtime: map[string]int64{}, oldest: map[string]int64{}}
 
-	if _, err := s.commit(Result{}, Coverage{}, meta{}, &held{}, nil, now, true, map[schema.Tier]bool{}); err == nil {
+	if _, err := s.commit(Result{}, Coverage{}, meta{}, emptyIntake(t, s), now, true); err == nil {
 		t.Fatal("commit succeeded writing the checksums over a directory")
 	}
 }
