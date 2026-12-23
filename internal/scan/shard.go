@@ -293,6 +293,9 @@ func (s *search) scan(sh *shard, block int, b *buffers, best *atomic.Int64) {
 
 		if len(m.terms) == 0 {
 			sh.addText(turn.Text, s.q.CountWords)
+			if s.q.ListAll {
+				sh.hits.Add(block, turn, b.batch.At[i], hit.Match{})
+			}
 			continue
 		}
 		b.folded = fold(b.folded, turn.Text)

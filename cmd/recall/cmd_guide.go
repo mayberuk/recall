@@ -46,6 +46,7 @@ WHICH COMMAND
   which session was that          recall find <query>
   what did we conclude            recall turns <query>        the passages themselves
                                   recall show <session> <q>   that session, in context
+  what did I type                 recall turns --session <id> --mine
   when did this come up           recall when <query>
   where did that session stand    recall recap [session]   (spends model tokens)
   have I hit this before          recall find <query> --all
@@ -114,9 +115,7 @@ EXIT CODES
 
 RECIPES
   recall find "build number" --since 2w --not testbuild --author assistant
-  recall turns "why did we pick bitrise" --all
-  recall find agvtool --ids | head -1 | xargs recall show
-  recall when codepush --brief
+  recall turns --mine --since 2026-08-01T09:00 --until 2026-08-01T12:00
 `
 
 // guideBrief keeps what a caller cannot guess elsewhere — how a query is
@@ -130,6 +129,7 @@ HOW A QUERY IS READ
   "quoted words" match together. --all-terms requires every term. --not <term>
   skips turns carrying it. --exact turns off stemming, near-neighbor
   correction and the synonym table below.
+  With no query, turns lists oldest first; give session, since or until.
   Matching is case-insensitive and matches inside words, and a camelCase or
   acronym boundary ranks as a whole word, not a lesser inside match.
   A term nothing carries may be corrected to a one-edit neighbor the corpus

@@ -37,6 +37,7 @@ them are what you came back for.
 |---|---|
 | which session was that | `recall find <query>` |
 | what did we conclude | `recall turns <query>` |
+| what did I type, in one session or one morning | `recall turns --session <id> --mine` |
 | what was said around it | `recall show <session> [query]` |
 | when did this come up | `recall when <query>` |
 | where did that session leave off | `recall recap [session]` |
@@ -74,6 +75,17 @@ the session's concentration breaks ties.
 recall turns "why did we pick bitrise"
 recall turns agvtool --all --limit 3
 recall turns codepush --author human --since 1m
+```
+
+With no query, `turns` lists the matching turns in time order, oldest first. Give it at least one of
+`--session`, `--since` or `--until`; `--mine`, `--author`, `--branch`, `--agent`, `--tools`,
+`--results`, `--limit` and `--chars` apply as usual. When more turns remain, the footer prints the
+command for the next page (`--skip N`). Over MCP, leave `query` out of `recall_turns` and pass
+`skip`.
+
+```
+recall turns --session 5fd86b00 --mine
+recall turns --mine --since 2026-08-01T09:00 --until 2026-08-01T12:00
 ```
 
 ### `recall show`

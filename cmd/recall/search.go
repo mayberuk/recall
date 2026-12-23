@@ -189,7 +189,8 @@ func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 func queryOf(words []string, verb string) (string, error) {
 	q := strings.TrimSpace(strings.Join(words, " "))
 	if q == "" {
-		return "", fperr.New(fperr.ArgError, "%s needs something to look for, e.g. `recall %s agvtool`", verb, verb)
+		return "", fperr.New(fperr.ArgError,
+			"%s needs something to look for, e.g. `recall %s agvtool` — to list turns without a search: `recall turns --session 5fd86b00 --mine`", verb, verb)
 	}
 	return q, nil
 }

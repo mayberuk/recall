@@ -78,6 +78,11 @@ type FindArgs struct {
 type TurnsArgs struct {
 	SearchArgs
 
+	// Query shadows SearchArgs.Query, which puts it outside this tool's
+	// required list: without one, turns lists instead of searching.
+	Query string `json:"query,omitempty" jsonschema:"what to look for; leave out to list turns oldest first, which needs session, since or until"`
+	Skip  int    `json:"skip,omitempty" jsonschema:"without a query: turns to skip, for the next page"`
+
 	// Chars is a pointer because zero is a value a caller means, not an
 	// absence: it asks for the whole turn, where leaving it out asks for this
 	// verb's own default.

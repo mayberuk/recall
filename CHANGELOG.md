@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **`recall turns` with no query lists turns in time order**, oldest first, filtered by `--session`,
+  `--since`, `--until`, `--mine` and the other narrowing flags, with `--skip` for the next page. MCP
+  `recall_turns` no longer requires `query`.
+- **`--since` and `--until` take a time of day** (`2026-08-01T09:30`, UTC) and ages in minutes
+  (`45min`).
+
 ### Changed
 
 - **Memory no longer grows with the archive.** Every command used to read whole tier files into

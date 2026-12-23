@@ -357,7 +357,12 @@ func (s *verbSearcher) Find(_ context.Context, a mcp.FindArgs) (render.Find, err
 func (s *verbSearcher) Turns(_ context.Context, a mcp.TurnsArgs) (render.Turns, error) {
 	return answer[render.Turns](s, a.Provider, func(out *bytes.Buffer) error {
 		argv := intPtrArg(searchArgv(a.SearchArgs), a.Chars, "--chars")
-		return turns(append(argv, a.Query), out)
+		if a.Skip != 0 {
+			argv = append(argv, "--skip", strconv.Itoa(a.Skip))
+		}
+		return turnsPaged(append(argv, a.Query), out, func(skip int) string {
+			return fmt.Sprintf("next page: skip %d", skip)
+		})
 	})
 }
 

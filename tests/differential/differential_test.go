@@ -107,6 +107,32 @@ var expectedDeltas = []struct {
 			"looks for one before its first query.",
 	},
 	{
+		name: "guide",
+		from: "                                  recall show <session> <q>   that session, in context\n",
+		to: "                                  recall show <session> <q>   that session, in context\n" +
+			"  what did I type                 recall turns --session <id> --mine\n",
+		reason: "turns lists without a query, and the which-command table is where a caller looks.",
+	},
+	{
+		name: "guide",
+		from: "  recall turns \"why did we pick bitrise\" --all\n",
+		to:   "  recall turns --mine --since 2026-08-01T09:00 --until 2026-08-01T12:00\n",
+		reason: "a listing recipe replaces one that repeated the which-command table, because the " +
+			"guide is held under 4 KB.",
+	},
+	{
+		name:   "guide",
+		from:   "  recall find agvtool --ids | head -1 | xargs recall show\n",
+		to:     "",
+		reason: "dropped to keep the guide under 4 KB; --ids is described under MACHINE FORMS.",
+	},
+	{
+		name:   "guide",
+		from:   "  recall when codepush --brief\n",
+		to:     "",
+		reason: "dropped to keep the guide under 4 KB; when and --brief are both listed above.",
+	},
+	{
 		name: "common term, budget",
 		from: "── showing 10 of 15 sessions (--limit)",
 		to:   "── showing 10 of 15 sessions (--limit, --budget)",

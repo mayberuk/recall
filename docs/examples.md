@@ -22,6 +22,7 @@ WHICH COMMAND
   which session was that          recall find <query>
   what did we conclude            recall turns <query>        the passages themselves
                                   recall show <session> <q>   that session, in context
+  what did I type                 recall turns --session <id> --mine
   when did this come up           recall when <query>
   have I hit this before          recall find <query> --all
   is the archive healthy          recall doctor
@@ -89,9 +90,7 @@ EXIT CODES
 
 RECIPES
   recall find "build number" --since 2w --not testbuild --author assistant
-  recall turns "why did we pick bitrise" --all
-  recall find agvtool --ids | head -1 | xargs recall show
-  recall when codepush --brief
+  recall turns --mine --since 2026-08-01T09:00 --until 2026-08-01T12:00
 ```
 
 ## `recall find`: which session talked about this

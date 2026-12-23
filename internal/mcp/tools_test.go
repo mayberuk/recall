@@ -348,7 +348,7 @@ func description(t *testing.T, props map[string]any, name string) string {
 	return text
 }
 
-func TestSearchingToolsTakeTheCLIsFlagsWithOnlyTheQueryRequired(t *testing.T) {
+func TestSearchingToolsTakeTheCLIsFlagsAndTurnsNeedsNoQuery(t *testing.T) {
 	res := listTools(t, serve(t, &fakeSearcher{}))
 
 	// Every flag a searching verb binds, in its wire spelling.
@@ -366,8 +366,13 @@ func TestSearchingToolsTakeTheCLIsFlagsWithOnlyTheQueryRequired(t *testing.T) {
 				t.Errorf("%s: input schema has no %q property", name, field)
 			}
 		}
-		if got := schemaRequired(t, name+" input", in); !slices.Equal(got, []string{"query"}) {
-			t.Errorf("%s: required = %v, want [query]", name, got)
+		required := []string{"query"}
+		if name == "recall_turns" {
+			// turns lists without one.
+			required = nil
+		}
+		if got := schemaRequired(t, name+" input", in); !slices.Equal(got, required) {
+			t.Errorf("%s: required = %v, want %v", name, got, required)
 		}
 	}
 }
