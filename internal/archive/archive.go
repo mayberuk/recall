@@ -84,22 +84,13 @@ type Store struct {
 	onListed  func(paths []string)
 	onStatted func(path string)
 
-	// turnHints is the per-tier turn count the last metadata read or write
-	// reported, so a search can size its decode without parsing the metadata a
-	// second time. Parsing it is 1.5 ms over the author's store: it carries an
-	// mtime and an oldest-record timestamp for every one of 1,199 source files.
-	//
-	// Staleness cannot be a correctness problem here, which is why this is a hint
-	// and not a cache of the metadata itself. The number only ever becomes a slice
-	// capacity, so a wrong one costs a regrowth.
-	turnHints map[schema.Tier]int
+	// tails is a bit per tierFiles entry, set when the metadata last read or
+	// written names a tail for that tier; tailsKnown once any was. An update
+	// parses the metadata anyway, and parsing it twice costs 1.5 ms of a search:
+	// it carries an mtime and an oldest-record timestamp per source file.
+	tails      uint8
+	tailsKnown bool
 
-	// tails is a bit per tierFiles entry, set when the same metadata names a
-	// tail for that tier.
-	tails uint8
-
-	// served is set once Turns has answered.
-	served bool
 	// metaAt is the metadata file as loadMeta last found it.
 	metaAt os.FileInfo
 }

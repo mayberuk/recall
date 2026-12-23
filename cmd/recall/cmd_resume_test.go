@@ -8,6 +8,7 @@ import (
 	"github.com/mayberuk/recall/internal/fixtures"
 	"github.com/mayberuk/recall/internal/fperr"
 	"github.com/mayberuk/recall/internal/render"
+	"github.com/mayberuk/recall/internal/scan"
 	"github.com/mayberuk/recall/internal/schema"
 )
 
@@ -125,7 +126,7 @@ func TestResumeViewPicksTheFirstNonEmptyCWDInTheSession(t *testing.T) {
 		turn("s1", "u2", schema.AgentClaudeCode, "/repo/first"),
 		turn("s1", "u3", schema.AgentClaudeCode, "/repo/second"),
 	}
-	view, err := resumeView(turns, "s1")
+	view, err := resumeView(scan.Slice(turns), "s1")
 	if err != nil {
 		t.Fatalf("resumeView: %v", err)
 	}
@@ -139,7 +140,7 @@ func TestResumeViewReportsAnAmbiguousPrefixLikeShowDoes(t *testing.T) {
 		turn("aaa11111", "u1", schema.AgentClaudeCode, "/x"),
 		turn("aaa22222", "u2", schema.AgentClaudeCode, "/x"),
 	}
-	_, err := resumeView(turns, "aaa")
+	_, err := resumeView(scan.Slice(turns), "aaa")
 	if err == nil {
 		t.Fatal("an ambiguous prefix resolved silently")
 	}
@@ -157,7 +158,7 @@ func TestResumeViewReportsAnAmbiguousPrefixLikeShowDoes(t *testing.T) {
 // this test exercises.
 func TestResumeViewRefusesAnAgentWithNoResumeCommand(t *testing.T) {
 	turns := []schema.Turn{turn("s1", "u1", schema.AgentGemini, "/x")}
-	_, err := resumeView(turns, "s1")
+	_, err := resumeView(scan.Slice(turns), "s1")
 	if err == nil {
 		t.Fatal("an agent with no resume command was accepted")
 	}
@@ -246,7 +247,7 @@ func TestResumeIsSilentOnStderrWhenTheCWDExists(t *testing.T) {
 func TestResumeViewNotesAMissingDirectoryWithoutFailing(t *testing.T) {
 	gone := filepath.Join(t.TempDir(), "does-not-exist")
 	turns := []schema.Turn{turn("s1", "u1", schema.AgentClaudeCode, gone)}
-	view, err := resumeView(turns, "s1")
+	view, err := resumeView(scan.Slice(turns), "s1")
 	if err != nil {
 		t.Fatalf("a session with a vanished cwd was refused instead of noted: %v", err)
 	}
@@ -271,7 +272,7 @@ func TestResumeViewNotesAreDistinctBetweenMissingAndUnrecordedCWD(t *testing.T) 
 	existing := t.TempDir()
 	gone := filepath.Join(existing, "gone")
 
-	present, err := resumeView([]schema.Turn{turn("s1", "u1", schema.AgentClaudeCode, existing)}, "s1")
+	present, err := resumeView(scan.Slice([]schema.Turn{turn("s1", "u1", schema.AgentClaudeCode, existing)}), "s1")
 	if err != nil {
 		t.Fatalf("resumeView (existing cwd): %v", err)
 	}
@@ -279,11 +280,11 @@ func TestResumeViewNotesAreDistinctBetweenMissingAndUnrecordedCWD(t *testing.T) 
 		t.Errorf("a cwd that exists carried a note: %v", present.Notes)
 	}
 
-	missing, err := resumeView([]schema.Turn{turn("s1", "u1", schema.AgentClaudeCode, gone)}, "s1")
+	missing, err := resumeView(scan.Slice([]schema.Turn{turn("s1", "u1", schema.AgentClaudeCode, gone)}), "s1")
 	if err != nil {
 		t.Fatalf("resumeView (missing cwd): %v", err)
 	}
-	none, err := resumeView([]schema.Turn{turn("s1", "u1", schema.AgentClaudeCode, "")}, "s1")
+	none, err := resumeView(scan.Slice([]schema.Turn{turn("s1", "u1", schema.AgentClaudeCode, "")}), "s1")
 	if err != nil {
 		t.Fatalf("resumeView (no recorded cwd): %v", err)
 	}

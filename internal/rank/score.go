@@ -50,12 +50,8 @@ const TurnScale = 4000
 // Signal is what one matched turn is worth: how much of the query it carries,
 // discounted for machine-injected text, for matches that landed inside a longer
 // word, and for turns long enough to carry anything.
-func Signal(h schema.Hit) float64 {
-	terms := h.Terms
-	if terms < 1 {
-		terms = 1
-	}
-	return float64(terms) * authorWeight(h.Author) * kindWeight(h.Match) * lengthWeight(len(h.Text))
+func Signal(terms int, author schema.Author, kind schema.MatchKind, textLen int) float64 {
+	return float64(max(terms, 1)) * authorWeight(author) * kindWeight(kind) * lengthWeight(textLen)
 }
 
 func lengthWeight(n int) float64 {

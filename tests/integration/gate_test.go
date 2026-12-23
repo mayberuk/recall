@@ -50,11 +50,30 @@ func build(t *testing.T) gate {
 	if err != nil {
 		t.Fatalf("Update: %v", err)
 	}
-	turns, err := s.Turns()
+	return gate{corpus: corpus, store: s, result: res, turns: archived(t, s)}
+}
+
+// archived is every turn in the store, in the order a search meets them.
+func archived(t *testing.T, s *archive.Store) []schema.Turn {
+	t.Helper()
+	v, err := s.View()
 	if err != nil {
-		t.Fatalf("Turns: %v", err)
+		t.Fatalf("View: %v", err)
 	}
-	return gate{corpus: corpus, store: s, result: res, turns: turns}
+	defer v.Close()
+	blocks, err := v.Blocks(nil)
+	if err != nil {
+		t.Fatalf("Blocks: %v", err)
+	}
+	var turns []schema.Turn
+	err = blocks.Walk(func(_, _ int, turn *schema.Turn) bool {
+		turns = append(turns, turn.Clone())
+		return true
+	})
+	if err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+	return turns
 }
 
 func (g gate) byUUIDTier(uuid string, tier schema.Tier) []schema.Turn {

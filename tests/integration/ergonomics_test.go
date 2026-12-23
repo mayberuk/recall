@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mayberuk/recall/internal/hit"
 	"github.com/mayberuk/recall/internal/rank"
 	"github.com/mayberuk/recall/internal/scan"
 	"github.com/mayberuk/recall/internal/schema"
@@ -24,13 +25,13 @@ func TestEveryPlantedTokenSurvivesRankingAndCollapse(t *testing.T) {
 			if len(res.Hits) == 0 {
 				t.Fatalf("scan lost the token")
 			}
-			ranked := rank.Rank(res.Hits, res.TurnsBySession, rank.Concentration)
+			ranked := rank.Rank(hit.Of(res.Hits), res.TurnsBySession, rank.Concentration)
 			for _, s := range ranked.Sessions {
 				if s.ID != n.Session {
 					continue
 				}
-				for _, m := range s.Turnwise {
-					if m.UUID == n.UUID && strings.Contains(m.Text, n.Token) {
+				for _, m := range s.Best(s.Matched()) {
+					if h := res.Hits[m.At]; h.UUID == n.UUID && strings.Contains(h.Text, n.Token) {
 						return
 					}
 				}

@@ -3,6 +3,7 @@ package archive
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -528,26 +529,27 @@ func TestGroupUpdateReturnsResultsGatheredBeforeAFailingStore(t *testing.T) {
 	}
 }
 
-// mergeTurns never compares two turns from the same part against each
-// other — it only ever takes from the front of one — so this cannot pin
-// anything about compareTurns's tie-breaking. It only pins that taking from
-// the front leaves a store's own turns in the order Store.Turns produced
-// them.
-func TestMergeTurnsNeverReordersTurnsWithinAStore(t *testing.T) {
+// The turns stripped from one record share a time and a uuid and are told apart
+// only by a sequence number a turn does not carry, so by its fields alone the
+// second of these sorts first. Interleaving two stores must not reorder them.
+func TestWalkNeverReordersTurnsWithinAStore(t *testing.T) {
 	same := schema.Turn{Session: "s", UUID: "u", TS: "2026-08-09T10:00:00Z", Tier: schema.TierConversation}
-	first, second := same, same
+	first, second, other := entry{Turn: same}, entry{Turn: same, Seq: 1}, entry{Turn: same}
 	first.Text = "zebra"
 	second.Text = "alpha"
-	other := same
 	other.TS = "2026-08-09T10:00:01Z"
 	other.Text = "later"
 
-	got := mergeTurns([][]schema.Turn{{first, second}, {other}}, 3)
-	want := []string{"zebra", "alpha", "later"}
-	for i, turn := range got {
-		if turn.Text != want[i] {
-			t.Errorf("merged turn %d is %q, want %q", i, turn.Text, want[i])
-		}
+	v := openView(t, storeHolding(t, []entry{first, second}, nil), storeHolding(t, []entry{other}, nil))
+	var got []string
+	if err := blocksOf(t, v, nil).Walk(func(_, _ int, turn *schema.Turn) bool {
+		got = append(got, turn.Text)
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"zebra", "alpha", "later"}; !slices.Equal(got, want) {
+		t.Errorf("walked %q, want %q", got, want)
 	}
 }
 
@@ -597,8 +599,8 @@ func TestCompareTurnsAgreesInSignWithCompareOnEveryFieldItCarries(t *testing.T) 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			other := c.with(base)
-			gotTurns := sign(compareTurns(base, other))
-			gotEntries := sign(compare(entry{Turn: base}, entry{Turn: other}))
+			gotTurns := sign(compareTurns(&base, &other))
+			gotEntries := sign(compare(&entry{Turn: base}, &entry{Turn: other}))
 			if gotTurns == 0 {
 				t.Fatalf("compareTurns(base, other) = 0, want a real difference on %s", c.name)
 			}

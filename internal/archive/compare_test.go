@@ -49,21 +49,21 @@ func TestCompareBreaksTiesFieldByField(t *testing.T) {
 			a := base
 			b := tc.modify(base)
 
-			if got := compare(a, a); got != 0 {
-				t.Fatalf("compare(a, a) = %d, want 0", got)
+			if got := compare(&a, &a); got != 0 {
+				t.Fatalf("compare(&a, &a) = %d, want 0", got)
 			}
-			gotAB := compare(a, b)
-			gotBA := compare(b, a)
+			gotAB := compare(&a, &b)
+			gotBA := compare(&b, &a)
 			if gotAB == 0 {
 				t.Fatalf("compare found no difference after changing %s", tc.name)
 			}
 			if (gotAB < 0) == (gotBA < 0) {
-				t.Fatalf("compare(a, b) = %d and compare(b, a) = %d do not disagree in sign", gotAB, gotBA)
+				t.Fatalf("compare(&a, &b) = %d and compare(&b, &a) = %d do not disagree in sign", gotAB, gotBA)
 			}
 
 			wantSign := fieldOrder(base, b, tc.name)
 			if (gotAB < 0) != (wantSign < 0) {
-				t.Errorf("compare(a, b) sign = %d, want the sign of the %s comparison alone (%d)", gotAB, tc.name, wantSign)
+				t.Errorf("compare(&a, &b) sign = %d, want the sign of the %s comparison alone (%d)", gotAB, tc.name, wantSign)
 			}
 		})
 	}
@@ -79,10 +79,10 @@ func TestCompareOrdersBySeqWhenEveryOtherFieldTies(t *testing.T) {
 	second := base
 	second.Seq = 1
 
-	if got := compare(first, second); got >= 0 {
+	if got := compare(&first, &second); got >= 0 {
 		t.Errorf("compare(seq 0, seq 1) = %d, want negative", got)
 	}
-	if got := compare(second, first); got <= 0 {
+	if got := compare(&second, &first); got <= 0 {
 		t.Errorf("compare(seq 1, seq 0) = %d, want positive", got)
 	}
 }

@@ -172,6 +172,24 @@ attachments. Searching that 3% is quick enough that there is nothing left for an
 
 *143 sessions · 192,000 turns · 1.52 GB · AMD Ryzen 7 5700X3D.*
 
+### Memory stays flat
+
+A search reads the archive in 256 KB blocks into buffers it reuses, notes where the matches are,
+and reads back only the turns it prints. So the archive can grow and the memory does not:
+
+| Peak memory | 1.4 GB archive | 5.3 GB archive |
+|---|---:|---:|
+| `find`, conversation tier | 51 MB | **58 MB** |
+| `find`, tool output included | 56 MB | 58 MB |
+| `find a --results --tools`, which matches nearly every turn | 78 MB | 189 MB |
+| `recall mcp serve`, idle | 21 MB | |
+
+*421,600 turns in the first; 32 cores, and fewer cores take less.* The first build of the archive is
+the largest thing recall does: about 400 MB for a 5.2 GB session store. `tests/memory` holds all of
+these to fixed limits in CI, and proves it can fail by running 1.5.0 against them: 100 MB for a search,
+256 MB for one that matches every turn, 128 MB for an update, 512 MB for a first build or `doctor`,
+and 48 MB for a server at rest.
+
 ### On a corpus you can reproduce
 
 Every figure below comes from a corpus generated from a fixed seed rather than from anyone's
@@ -190,8 +208,8 @@ The whole binary, invoked end to end (process start, freshness check, search, re
 | `recall when` | 3.7 ms | 7.9 ms |
 | `recall guide` | 2.7 ms | 2.7 ms |
 
-Most of those milliseconds are process start and getting the corpus into memory. The search itself
-is the small part:
+Most of those milliseconds are process start and reading the archive. The search itself is the
+small part:
 
 | Over the loaded 51.4 MB corpus | time | memory | allocations |
 |---|---:|---:|---:|

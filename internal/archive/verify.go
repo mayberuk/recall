@@ -1,8 +1,14 @@
 package archive
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"strings"
+	"syscall"
 
 	"github.com/mayberuk/recall/internal/schema"
 )
@@ -81,11 +87,11 @@ func (s *Store) Verify() (Report, error) {
 	rep.Sessions = len(sessions)
 
 	if m.Keys != nil {
-		data, err := readWhole(s.KeysPath())
+		sum, size, err := checksumFile(s.KeysPath())
 		switch {
 		case err != nil:
 			rep.Problems = append(rep.Problems, fmt.Sprintf("key index is unreadable: %v", err))
-		case checksum(data) != m.Keys.Checksum || int64(len(data)) != m.Keys.Bytes:
+		case sum != m.Keys.Checksum || size != m.Keys.Bytes:
 			rep.Problems = append(rep.Problems, "key index does not match the metadata; the next update rebuilds it")
 		}
 	}
@@ -103,29 +109,58 @@ func (s *Store) Verify() (Report, error) {
 
 // verifyFile checks one framed file against its recorded state: checksum, size,
 // clean framing and turn count. A file the state says is empty may be absent.
+// The checksum is taken over the same bytes the frames are walked in, so the
+// file is read once and never held.
 func (s *Store) verifyFile(rep *Report, what, path string, want tierState, sessions map[string]bool, tr *TierReport) (int, bool) {
-	data, err := readTierFile(path)
-	if err != nil {
-		if os.IsNotExist(err) && want.Bytes == 0 {
-			return 0, true
-		}
+	unreadable := func(err error) (int, bool) {
 		rep.Problems = append(rep.Problems, fmt.Sprintf("%s is unreadable: %v", what, err))
 		return 0, false
 	}
-	tr.Bytes = int64(len(data))
-	tr.Checksum = checksum(data)
+	fr, err := openFramed(path)
+	defer fr.close()
+	framed := !errors.Is(err, errUnframed)
+	if err != nil && framed {
+		return unreadable(err)
+	}
+	if fr.file == nil {
+		if want.Bytes == 0 {
+			return 0, true
+		}
+		return unreadable(&os.PathError{Op: "open", Path: path, Err: syscall.ENOENT})
+	}
+
+	sum := sha256.New()
+	read := int64(0)
+	count := func(b []byte) { sum.Write(b); read += int64(len(b)) }
+	var r blockReader
+	if framed {
+		count(fr.head)
+		r = blockReader{r: fr.file, marks: fr.marks, seen: count}
+		var e entry
+		for _, ok := r.next(&e); ok; _, ok = r.next(&e) {
+			tr.Turns++
+			if !sessions[e.Session] {
+				sessions[strings.Clone(e.Session)] = true
+			}
+		}
+		if r.err != nil {
+			return unreadable(r.err)
+		}
+	}
+	// Whatever the walk did not reach still belongs to the checksum.
+	if _, err := io.Copy(sum, io.NewSectionReader(fr.file, read, fr.size-read)); err != nil {
+		return unreadable(err)
+	}
+	tr.Bytes = fr.size
+	tr.Checksum = hex.EncodeToString(sum.Sum(nil))
 	if tr.Checksum != want.Checksum {
 		rep.Problems = append(rep.Problems, fmt.Sprintf("%s checksum does not match the metadata", what))
 	}
 	if tr.Bytes != want.Bytes {
 		rep.Problems = append(rep.Problems, fmt.Sprintf("%s is %d bytes, metadata says %d", what, tr.Bytes, want.Bytes))
 	}
-	clean := walkFrames(data, func(e *entry, _ []byte) {
-		tr.Turns++
-		sessions[e.Session] = true
-	})
 	switch {
-	case !clean:
+	case !framed || r.bad:
 		rep.Problems = append(rep.Problems, fmt.Sprintf("%s does not frame cleanly; it ends mid-record", what))
 	case tr.Turns != want.Turns:
 		rep.Problems = append(rep.Problems, fmt.Sprintf("%s holds %d turns, metadata says %d", what, tr.Turns, want.Turns))

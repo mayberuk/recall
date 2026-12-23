@@ -7,6 +7,8 @@
 // directly.
 package schema
 
+import "strings"
+
 // Tier is what kind of text a turn carries. Conversation is searched by default;
 // the other two are opt-in and every search declares which it covered.
 type Tier string
@@ -48,6 +50,17 @@ type Turn struct {
 	Text    string
 }
 
+// Clone is the turn in memory of its own, for keeping past the buffer it was
+// read into.
+func (t Turn) Clone() Turn {
+	for _, s := range []*string{&t.Session, &t.UUID, &t.TS, &t.Agent, &t.Repo, &t.Branch, &t.CWD, &t.Text} {
+		*s = strings.Clone(*s)
+	}
+	t.Tier, t.Author = Tier(strings.Clone(string(t.Tier))), Author(strings.Clone(string(t.Author)))
+	t.Origin = Agent(strings.Clone(string(t.Origin)))
+	return t
+}
+
 // MatchKind is how a match sits in the surrounding words. Substring matching is
 // kept — a term in the middle of an identifier is a real hit, and dropping it
 // would be the false negative the tool exists to prevent — so the distinction
@@ -81,4 +94,17 @@ type Hit struct {
 	// Match are then the best of them, and First is the earliest offset.
 	Count int
 	First int
+}
+
+// Batch is a stretch of turns read into memory its reader reuses. The turns'
+// strings point into Buf, so they hold only until the batch is filled again;
+// whatever outlives that must be cloned.
+type Batch struct {
+	Turns []Turn
+
+	// At is where each turn is stored, in whatever terms its reader can use to
+	// read that one turn back.
+	At []int64
+
+	Buf []byte
 }

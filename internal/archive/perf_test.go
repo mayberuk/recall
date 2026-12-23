@@ -165,9 +165,10 @@ func BenchmarkArchive(b *testing.B) {
 	}
 }
 
-// BenchmarkLoad is reading the archive back, which every search does before it
-// searches anything and which no other benchmark isolates. The two shapes are
-// the two a search asks for: the conversation tier alone, and every tier.
+// BenchmarkLoad is one worker's pass over the archive, block after block through
+// one buffer, which is what every search costs before it matches anything and
+// which no other benchmark isolates. The two shapes are the two a search asks
+// for: the conversation tier alone, and every tier.
 func BenchmarkLoad(b *testing.B) {
 	for _, size := range bench.Sizes {
 		g, err := bench.Corpus(size)
@@ -189,24 +190,40 @@ func BenchmarkLoad(b *testing.B) {
 				{"all-tiers", nil},
 			} {
 				b.Run(shape.name, func(b *testing.B) {
-					turns, err := s.Turns(shape.tiers...)
-					if err != nil {
-						b.Fatalf("Turns: %v", err)
-					}
-					if len(turns) == 0 {
+					if onePass(b, s, shape.tiers) == 0 {
 						b.Fatal("the archive holds no turns, so this measures nothing")
 					}
 					b.ReportAllocs()
 					b.ResetTimer()
 					for range b.N {
-						if _, err := s.Turns(shape.tiers...); err != nil {
-							b.Fatalf("Turns: %v", err)
-						}
+						onePass(b, s, shape.tiers)
 					}
 				})
 			}
 		})
 	}
+}
+
+func onePass(b *testing.B, s *Store, tiers []schema.Tier) int {
+	b.Helper()
+	v, err := s.View(tiers...)
+	if err != nil {
+		b.Fatalf("View: %v", err)
+	}
+	defer v.Close()
+	blocks, err := v.Blocks(nil)
+	if err != nil {
+		b.Fatalf("Blocks: %v", err)
+	}
+	turns := 0
+	var batch schema.Batch
+	for i := range blocks.Len() {
+		if err := blocks.Read(i, &batch); err != nil {
+			b.Fatalf("Read: %v", err)
+		}
+		turns += len(batch.Turns)
+	}
+	return turns
 }
 
 func benchStore(b *testing.B, root, dir string) *Store {

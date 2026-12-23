@@ -11,51 +11,148 @@ import (
 	"github.com/mayberuk/recall/internal/schema"
 )
 
-// A per-turn search must rank exactly as the per-match search it replaces: the
-// same sessions, scores, counts, facets and printed turns, down to which turn
-// and which match each printed entry shows.
-func TestPerTurnHitsRankAsPerMatchHits(t *testing.T) {
+// ranking is everything a caller can read out of a result, with each printed
+// turn as the turn itself, so results reached by different routes compare.
+type ranking struct {
+	Mode                rank.Mode
+	Sessions            []rankedSession
+	Facets              rank.Facets
+	HitCount, Redundant int
+	Unknown             []string
+	Best                []rankedPassage
+}
+
+type rankedSession struct {
+	ID, Repo, Branch                     string
+	HitCount, HitTurns, Turns, AgentHits int
+	TurnsKnown, Dated                    bool
+	Score                                float64
+	First, Last                          string
+	Printed                              []rankedTurn
+	Few                                  []rankedTurn
+}
+
+type rankedPassage struct {
+	Session string
+	rankedTurn
+}
+
+type rankedTurn struct {
+	Turn                               *schema.Turn
+	Offset, Length, Terms, Occurrences int
+	Kind                               schema.MatchKind
+	Signal                             float64
+}
+
+// few is below the number of turns the random sessions match, so it cuts.
+const few = 2
+
+func sessionOf(s rank.Session) rankedSession {
+	return rankedSession{
+		ID: s.ID, Repo: s.Repo, Branch: s.Branch,
+		HitCount: s.HitCount, HitTurns: s.HitTurns, Turns: s.Turns, AgentHits: s.AgentHits,
+		TurnsKnown: s.TurnsKnown, Dated: s.Dated, Score: s.Score,
+		First: s.First.UTC().String(), Last: s.Last.UTC().String(),
+	}
+}
+
+func readOut(r rank.Result, turn func(at int64) *schema.Turn) ranking {
+	of := func(m rank.Matched) rankedTurn {
+		return rankedTurn{
+			Turn: turn(m.At), Offset: m.Offset, Length: m.Length, Terms: m.Terms,
+			Occurrences: m.Occurrences, Kind: m.Kind, Signal: m.Signal,
+		}
+	}
+	out := ranking{Mode: r.Mode, Facets: r.Facets, HitCount: r.HitCount, Redundant: r.Redundant, Unknown: r.UnknownTurns}
+	for _, s := range r.Sessions {
+		v := sessionOf(s)
+		for _, m := range everyTurn(s) {
+			v.Printed = append(v.Printed, of(m))
+		}
+		for _, m := range s.Best(few) {
+			v.Few = append(v.Few, of(m))
+		}
+		out.Sessions = append(out.Sessions, v)
+	}
+	for _, p := range r.Best(3 * few) {
+		out.Best = append(out.Best, rankedPassage{p.Session.ID, of(p.Matched)})
+	}
+	return out
+}
+
+func readReference(r refResult, mode rank.Mode) ranking {
+	of := func(m refMatched) rankedTurn {
+		return rankedTurn{
+			Turn: m.hit.Turn, Offset: m.hit.Offset, Length: m.hit.Length, Terms: m.hit.Terms,
+			Occurrences: m.occurrences, Kind: m.hit.Match, Signal: m.signal,
+		}
+	}
+	out := ranking{Mode: mode, Facets: r.facets, HitCount: r.hitCount, Redundant: r.redundant, Unknown: r.unknown}
+	for _, s := range r.sessions {
+		v := sessionOf(s.Session)
+		for _, m := range s.turns {
+			v.Printed = append(v.Printed, of(m))
+		}
+		for _, m := range s.best(few) {
+			v.Few = append(v.Few, of(m))
+		}
+		out.Sessions = append(out.Sessions, v)
+	}
+	for _, p := range r.best(3 * few) {
+		out.Best = append(out.Best, rankedPassage{p.session, of(p.refMatched)})
+	}
+	return out
+}
+
+func readHits(hits []schema.Hit, turns map[string]int, mode rank.Mode) ranking {
+	return readOut(rankHits(hits, turns, mode), func(at int64) *schema.Turn { return hits[at].Turn })
+}
+
+// Every route to a ranking must agree with the reference over every single
+// match: one hit per match, one hit per turn, and the packed records a search of
+// the archive produces, down to which turn and which match each printed entry
+// shows.
+func TestEveryRouteRanksAsTheReference(t *testing.T) {
 	queries := []string{"build", "build test", "test", "contest build zebra", "builds"}
 	tiers := []schema.Tier{schema.TierConversation, schema.TierInvocation, schema.TierResult}
+	cut, doubled := 0, 0
 	for seed := range uint64(300) {
 		turns := randomTurns(rand.New(rand.NewPCG(seed, 7)))
 		for _, q := range queries {
-			each := scan.Search(turns, scan.Query{Text: q, Tiers: tiers, NearbyMax: -1})
-			per := scan.Search(turns, scan.Query{Text: q, Tiers: tiers, NearbyMax: -1, PerTurn: true})
+			query := scan.Query{Text: q, Tiers: tiers, NearbyMax: -1}
+			each := scan.Search(turns, query)
+			query.PerTurn = true
+			per := scan.Search(turns, query)
+			res, set, err := scan.SearchSource(scan.Slice(turns), query)
+			if err != nil {
+				t.Fatal(err)
+			}
 			for _, mode := range []rank.Mode{rank.Concentration, rank.Chronological, rank.Recent} {
-				want := comparable(rank.Rank(each.Hits, each.TurnsBySession, mode))
-				got := comparable(rank.Rank(per.Hits, per.TurnsBySession, mode))
-				if !reflect.DeepEqual(got, want) {
-					t.Fatalf("seed %d, query %q, mode %s: per-turn ranking differs\n got %s\nwant %s",
-						seed, q, mode, describe(got), describe(want))
+				want := readReference(refRank(each.Hits, each.TurnsBySession, mode), mode)
+				for route, got := range map[string]ranking{
+					"per match": readHits(each.Hits, each.TurnsBySession, mode),
+					"per turn":  readHits(per.Hits, per.TurnsBySession, mode),
+					"packed": readOut(rank.Rank(set, res.TurnsBySession, mode), func(at int64) *schema.Turn {
+						return &turns[at]
+					}),
+				} {
+					if !reflect.DeepEqual(got, want) {
+						t.Fatalf("seed %d, query %q, mode %s, %s: the ranking differs\n got %+v\nwant %+v",
+							seed, q, mode, route, got, want)
+					}
+				}
+				doubled += want.Redundant
+				for _, s := range want.Sessions {
+					if len(s.Few) < len(s.Printed) {
+						cut++
+					}
 				}
 			}
 		}
 	}
-}
-
-// comparable drops what is allowed to differ: the hits themselves, and the
-// per-turn bookkeeping a printed entry carries.
-func comparable(r rank.Result) rank.Result {
-	for i := range r.Sessions {
-		s := &r.Sessions[i]
-		s.Hits = nil
-		for j := range s.Turnwise {
-			s.Turnwise[j].Count, s.Turnwise[j].First = 0, 0
-		}
+	if cut == 0 || doubled == 0 {
+		t.Fatalf("%d sessions had turns to cut and %d copies were dropped: the corpus no longer reaches both", cut, doubled)
 	}
-	return r
-}
-
-func describe(r rank.Result) string {
-	out := fmt.Sprintf("hits=%d redundant=%d", r.HitCount, r.Redundant)
-	for _, s := range r.Sessions {
-		out += fmt.Sprintf("\n  %s hits=%d agent=%d score=%.6f repo=%q", s.ID, s.HitCount, s.AgentHits, s.Score, s.Repo)
-		for _, m := range s.Turnwise {
-			out += fmt.Sprintf("\n    %s/%s %p @%d+%d %s ×%d", m.UUID, m.Tier, m.Turn, m.Offset, m.Length, m.Match, m.Occurrences)
-		}
-	}
-	return out
 }
 
 // randomTurns builds a corpus dense in the cases the per-turn path must get
@@ -116,12 +213,12 @@ func TestPerTurnTieKeepsTheOlderBlocksMatch(t *testing.T) {
 		{Turn: newer, Offset: 4, Length: 5, Match: schema.MatchWord, Terms: 1},
 		{Turn: older, Offset: 4, Length: 6, Match: schema.MatchWord, Terms: 1, Count: 2, First: 0},
 	}
-	want := comparable(rank.Rank(each, map[string]int{"s": 5}, rank.Concentration))
-	got := comparable(rank.Rank(per, map[string]int{"s": 5}, rank.Concentration))
-	if m := want.Sessions[0].Turnwise[0]; m.Turn != older || m.Length != 6 {
-		t.Fatalf("the per-match ranking printed %p +%d; the fixture no longer pins the older block", m.Turn, m.Length)
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("per-turn tie differs\n got %s\nwant %s", describe(got), describe(want))
+	for route, hits := range map[string][]schema.Hit{"per match": each, "per turn": per} {
+		got := rankHits(hits, map[string]int{"s": 5}, rank.Concentration)
+		m := everyTurn(got.Sessions[0])[0]
+		if hits[m.At].Turn != older || m.Length != 6 || m.Occurrences != 3 {
+			t.Errorf("%s: printed %q +%d ×%d, want the older block's six-byte match ×3",
+				route, hits[m.At].Text, m.Length, m.Occurrences)
+		}
 	}
 }

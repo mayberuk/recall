@@ -25,8 +25,7 @@ const reposMagic = "recall-repos-2\n"
 // reuses one, and ctime an in-place rewrite that restored the mtime. A write
 // through another process's shared mapping can leave all of them unchanged:
 // the summary relies on the archive's rule that a tier file is never written
-// in place, the rule mapWhole's readers already depend on and `recall doctor`
-// checks by checksum.
+// in place, which `recall doctor` checks by checksum.
 type fileID struct {
 	dev, ino           uint64
 	size, mtime, ctime int64
@@ -53,23 +52,20 @@ func (s *Store) reposPath(tier schema.Tier) string {
 // leaves a summary that no longer matches, which a reader ignores.
 func (s *Store) summarize() {
 	for _, tier := range tierFiles {
-		data, id, ok := mapIdentified(s.TierPath(tier))
-		if !ok {
-			continue
-		}
-		if !summaryFresh(s.reposPath(tier), data, id) {
-			if sm, ok := buildSummary(data, id); ok {
+		fr, err := openFramed(s.TierPath(tier))
+		if err == nil && fr.file != nil && fr.hasID && !summaryFresh(s.reposPath(tier), fr.head, fr.id) {
+			if sm, ok := buildSummary(&fr); ok {
 				_ = atomicfile.Write(s.reposPath(tier), sm.encode())
 			}
 		}
-		unmap(data)
+		fr.close()
 	}
 }
 
 // summaryFresh is readSummary followed by describes, without decoding the
 // per-block lists: every update with nothing to write still checks all three
 // summaries, and the real archive has 17,000 blocks.
-func summaryFresh(path string, data []byte, id fileID) bool {
+func summaryFresh(path string, head []byte, id fileID) bool {
 	b, ok := checkedSummary(path)
 	if !ok {
 		return false
@@ -79,8 +75,7 @@ func summaryFresh(path string, data []byte, id fileID) bool {
 	if r.bad || got != id || len(b)-r.off < sha256.Size {
 		return false
 	}
-	f, _, ok := openFrames(data)
-	return ok && sha256.Sum256(data[:f.off]) == [sha256.Size]byte(b[r.off:r.off+sha256.Size])
+	return sha256.Sum256(head) == [sha256.Size]byte(b[r.off:r.off+sha256.Size])
 }
 
 // checkedSummary is a summary file's body, once its magic and checksum hold.
@@ -97,58 +92,40 @@ func checkedSummary(path string) ([]byte, bool) {
 }
 
 // buildSummary walks every block of a base file for the repos and tier names
-// its turns carry. The strings it keeps are copies, so data can be unmapped.
-func buildSummary(data []byte, id fileID) (summary, bool) {
-	f, marks, ok := openFrames(data)
-	if !ok || (len(marks) == 0 && !f.done()) {
-		return summary{}, false
-	}
-	sm := summary{id: id, head: sha256.Sum256(data[:f.off]), blocks: make([][]uint32, len(marks))}
+// its turns carry.
+func buildSummary(fr *framed) (summary, bool) {
+	sm := summary{id: fr.id, head: sha256.Sum256(fr.head), blocks: make([][]uint32, len(fr.marks))}
 	index := map[string]uint32{}
 	tiers := map[string]bool{}
-	var t schema.Turn
-	for i, m := range marks {
-		bf := frames{b: data[:m.end], off: m.off}
-		var ids []uint32
-		for range m.turns {
-			if bf.done() {
-				return summary{}, false
-			}
-			bf.turn(&t)
-			bf.num()
-			if bf.bad {
-				return summary{}, false
-			}
-			ix, seen := index[t.Repo]
-			if !seen {
-				ix = uint32(len(sm.repos))
-				index[t.Repo] = ix
-				sm.repos = append(sm.repos, strings.Clone(t.Repo))
-			}
-			if !slices.Contains(ids, ix) {
-				ids = append(ids, ix)
-			}
-			if !tiers[string(t.Tier)] {
-				tiers[string(t.Tier)] = true
-				sm.tiers = append(sm.tiers, strings.Clone(string(t.Tier)))
-			}
+	r := fr.reader()
+	var e entry
+	for _, ok := r.next(&e); ok; _, ok = r.next(&e) {
+		ix, seen := index[e.Repo]
+		if !seen {
+			ix = uint32(len(sm.repos))
+			repo := strings.Clone(e.Repo)
+			index[repo] = ix
+			sm.repos = append(sm.repos, repo)
 		}
-		if bf.off != m.end {
-			return summary{}, false
+		if ids := &sm.blocks[r.i-1]; !slices.Contains(*ids, ix) {
+			*ids = append(*ids, ix)
 		}
-		sm.blocks[i] = ids
+		if !tiers[string(e.Tier)] {
+			tier := strings.Clone(string(e.Tier))
+			tiers[tier] = true
+			sm.tiers = append(sm.tiers, tier)
+		}
+	}
+	if r.fault() != nil {
+		return summary{}, false
 	}
 	slices.Sort(sm.tiers)
 	return sm, true
 }
 
-// describes reports whether sm was built from exactly this mapped file.
-func (sm summary) describes(data []byte, id fileID) bool {
-	if sm.id != id {
-		return false
-	}
-	f, marks, ok := openFrames(data)
-	return ok && len(marks) == len(sm.blocks) && sha256.Sum256(data[:f.off]) == sm.head
+// describes reports whether sm was built from exactly this open file.
+func (sm summary) describes(head []byte, blocks int, id fileID) bool {
+	return sm.id == id && blocks == len(sm.blocks) && sha256.Sum256(head) == sm.head
 }
 
 func (sm summary) encode() []byte {

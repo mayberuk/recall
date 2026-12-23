@@ -2,6 +2,7 @@ package scan
 
 import (
 	"cmp"
+	"math"
 	"math/bits"
 	"slices"
 	"unicode/utf8"
@@ -99,31 +100,32 @@ func substitutions(reports []TermReport) []Expansion {
 // returns the work it did alongside, because this is a second reading of the
 // corpus and the coverage line reports work rather than corpus size.
 //
-// Both walks are cut into contiguous ranges walked concurrently. That is safe
-// for a simpler reason than the hit path's: a range only ever accumulates, and
-// the merge is addition, which does not care what order it happens in. The one
-// thing sharding must not move is where the byte budget runs out, so budgetCut
-// settles that over the whole corpus first and the ranges are cut from the
-// prefix it picks.
-func (m matcher) survey(turns []schema.Turn, want map[schema.Tier]bool, keep func(*schema.Turn) bool, max int, walk bool) ([]TermReport, work) {
+// Sharing both walks out is safe for a simpler reason than the hit path's: a
+// worker only ever accumulates, and the merge is addition, which does not care
+// what order it happens in. The one thing it must not move is where the byte
+// budget runs out, so allowance settles that by corpus order first.
+func (s *search) survey(max int) ([]TermReport, work, error) {
+	m := &s.m
 	reports := make([]TermReport, len(m.terms))
 	for i := range m.terms {
 		reports[i].Term = m.terms[i].text
 	}
-	searched := func(t *schema.Turn) bool { return want[t.Tier] && (keep == nil || keep(t)) }
-
 	var done work
 
 	// A single-term search that found nothing proves that term is carried by no
 	// turn, so the counting pass would only re-derive a zero.
 	if len(m.terms) > 1 {
-		for _, r := range overRanges(len(turns), func(lo, hi int) counted {
-			return m.count(turns[lo:hi], searched, walk)
-		}) {
-			for j, n := range r.turns {
+		counts, err := overBlocks(s.src, &s.bufs, nil, func() *counted {
+			return &counted{turns: make([]int, len(m.terms))}
+		}, func(c *counted, _ int, b *buffers) { s.count(c, b) })
+		if err != nil {
+			return nil, done, err
+		}
+		for _, c := range counts {
+			for j, n := range c.turns {
 				reports[j].Turns += n
 			}
-			done.absorb(r.work)
+			done.absorb(c.work)
 		}
 	}
 
@@ -134,44 +136,44 @@ func (m matcher) survey(turns []schema.Turn, want map[schema.Tier]bool, keep fun
 		}
 	}
 	if len(missing) == 0 {
-		return reports, done
+		return reports, done, nil
 	}
-	newCollectors := func() []*collector {
-		out := make([]*collector, len(missing))
+	newGathered := func() *gathered {
+		g := &gathered{cols: make([]*collector, len(missing))}
 		for i, j := range missing {
-			out[i] = newCollector(m.terms[j].text)
+			g.cols[i] = newCollector(m.terms[j].text)
 		}
-		return out
+		return g
 	}
 
-	ranges := overRanges(budgetCut(turns, searched), func(lo, hi int) gathered {
-		cols := newCollectors()
-		return gathered{cols: cols, work: gather(turns[lo:hi], searched, cols, walk)}
-	})
-
-	var found []*collector
-	switch len(ranges) {
-	case 0:
-		// The budget bought no turns at all, and every missing term is still owed
-		// an answer — an empty offer, which is not the same as no report.
-		found = newCollectors()
-	default:
-		found = ranges[0].cols
-		done.absorb(ranges[0].work)
-		for _, r := range ranges[1:] {
-			for i := range found {
-				found[i].absorb(r.cols[i])
-			}
-			done.absorb(r.work)
+	allowed, err := s.allowance()
+	if err != nil {
+		return nil, done, err
+	}
+	parts, err := overBlocks(s.src, &s.bufs, func(i int) bool { return allowed[i].bytes > 0 && allowed[i].turns > 0 },
+		newGathered, func(g *gathered, i int, b *buffers) { s.gather(g, b, allowed[i]) })
+	if err != nil {
+		return nil, done, err
+	}
+	// Even a budget that bought no turns owes every missing term an answer: an
+	// empty offer, which is not the same as no report.
+	found := newGathered()
+	for _, g := range parts {
+		for i := range found.cols {
+			found.cols[i].absorb(g.cols[i])
 		}
+		done.absorb(g.work)
+	}
+	if err := s.regather(found.cols); err != nil {
+		return nil, done, err
 	}
 	for i, j := range missing {
-		reports[j].Nearby = found[i].best(max)
+		reports[j].Nearby = found.cols[i].best(max)
 	}
-	return reports, done
+	return reports, done, nil
 }
 
-// counted and gathered pair a range's answer with the work it took, so the two
+// counted and gathered pair a worker's answer with the work it took, so the two
 // travel together through the merge and cannot come apart.
 type counted struct {
 	turns []int
@@ -183,66 +185,117 @@ type gathered struct {
 	work work
 }
 
-// count is how many turns of this range carry each term on its own. It reads
-// the compiled terms and writes nothing shared, so ranges need no fork.
-func (m matcher) count(turns []schema.Turn, searched func(*schema.Turn) bool, walk bool) counted {
-	out := counted{turns: make([]int, len(m.terms))}
-	var buf []byte
-	for i := range turns {
-		if !searched(&turns[i]) {
+// count adds how many turns of a block carry each term on its own. It reads the
+// compiled terms and writes nothing shared, so workers need no fork.
+func (s *search) count(out *counted, b *buffers) {
+	for i := range b.batch.Turns {
+		t := &b.batch.Turns[i]
+		if !s.inScope(t) {
 			continue
 		}
-		buf = fold(buf, turns[i].Text)
-		out.work.addFolded(turns[i].Text, buf, walk)
-		for j := range m.terms {
-			if m.terms[j].found(buf) {
+		b.folded = fold(b.folded, t.Text)
+		out.work.addFolded(t.Text, b.folded, s.q.CountWords)
+		for j := range s.m.terms {
+			if s.m.terms[j].found(b.folded) {
 				out.turns[j]++
 			}
 		}
 	}
-	return out
 }
 
-// gather offers every word of this range to every collector.
-func gather(turns []schema.Turn, searched func(*schema.Turn) bool, cols []*collector, walk bool) work {
-	var done work
-	var buf []byte
-	for i := range turns {
-		if !searched(&turns[i]) {
+// gather offers every word of a block, as far as it is allowed, to every
+// collector.
+func (s *search) gather(out *gathered, b *buffers, allowed allowed) {
+	for i := range b.batch.Turns {
+		if allowed.bytes <= 0 || i >= allowed.turns {
+			return
+		}
+		t := &b.batch.Turns[i]
+		if !s.inScope(t) {
 			continue
 		}
-		buf = fold(buf, turns[i].Text)
-		done.addFolded(turns[i].Text, buf, walk)
-		tokenize(buf, func(tok []byte) {
-			for _, c := range cols {
+		allowed.bytes -= int64(len(t.Text))
+		b.folded = fold(b.folded, t.Text)
+		out.work.addFolded(t.Text, b.folded, s.q.CountWords)
+		tokenize(b.folded, func(tok []byte) {
+			for _, c := range out.cols {
 				c.offer(tok)
 			}
 		})
 	}
-	return done
 }
 
-// budgetCut is the index of the first turn the byte budget cannot pay for, so
-// turns[:budgetCut] is exactly what the suggestion pass covers.
-//
-// It is settled over the whole corpus before any range is cut. A budget spent
-// range by range would run out at a different turn on a machine with a different
-// core count, and the suggestions would follow it — the one way sharding this
-// pass could change an answer.
-//
-// fold preserves every byte position, so a turn's folded length is the length of
-// its text and nothing here has to fold to know what a turn costs.
-func budgetCut(turns []schema.Turn, searched func(*schema.Turn) bool) int {
-	budget := nearbyBudget
-	for i := range turns {
-		if budget <= 0 {
-			return i
-		}
-		if searched(&turns[i]) {
-			budget -= len(turns[i].Text)
+// regather collects again, one turn at a time in corpus order, for each term
+// that had more candidates than the cap. Which of them a full collector keeps
+// depends on what it met first, and among several workers that is a matter of
+// scheduling.
+func (s *search) regather(cols []*collector) error {
+	var full []*collector
+	for i, c := range cols {
+		if c.full || len(c.counts) > candidateCap {
+			cols[i] = newCollector(c.term)
+			full = append(full, cols[i])
 		}
 	}
-	return len(turns)
+	if len(full) == 0 {
+		return nil
+	}
+	budget, b := int64(nearbyBudget), s.bufs[0]
+	return s.src.Walk(func(_, _ int, t *schema.Turn) bool {
+		if budget <= 0 {
+			return false
+		}
+		if !s.inScope(t) {
+			return true
+		}
+		budget -= int64(len(t.Text))
+		b.folded = fold(b.folded, t.Text)
+		tokenize(b.folded, func(tok []byte) {
+			for _, c := range full {
+				c.offer(tok)
+			}
+		})
+		return true
+	})
+}
+
+// allowed is how much of one block the suggestion pass may read: turns up to
+// the one that spends the last of bytes, and no more than turns of them.
+type allowed struct {
+	bytes int64
+	turns int
+}
+
+// allowance shares the byte budget out over the blocks, in corpus order.
+//
+// It is settled over the whole corpus before any block is read. A budget each
+// worker spent as it went would run out at a different turn on a machine with a
+// different core count, and the suggestions would follow it — the one way
+// sharing this pass out could change an answer.
+//
+// fold preserves every byte position, so a turn's folded length is the length of
+// its text, and what the first pass read of a block is what it costs here.
+func (s *search) allowance() ([]allowed, error) {
+	out := make([]allowed, len(s.searched))
+	budget := int64(nearbyBudget)
+	if !s.src.Interleaved() {
+		for i, n := range s.searched {
+			out[i] = allowed{bytes: budget, turns: math.MaxInt}
+			budget -= n
+		}
+		return out, nil
+	}
+	err := s.src.Walk(func(block, index int, t *schema.Turn) bool {
+		if budget <= 0 {
+			return false
+		}
+		out[block] = allowed{bytes: math.MaxInt64, turns: index + 1}
+		if s.inScope(t) {
+			budget -= int64(len(t.Text))
+		}
+		return true
+	})
+	return out, err
 }
 
 // collector accumulates the corpus terms close to one missing query term.
@@ -253,6 +306,9 @@ type collector struct {
 	prefix  int
 	lo, hi  int
 	counts  map[string]int
+
+	// full is set once a candidate was turned away for want of room.
+	full bool
 }
 
 func newCollector(t string) *collector {
@@ -296,9 +352,11 @@ func (c *collector) offer(tok []byte) {
 		c.counts[string(tok)] = n + 1
 		return
 	}
-	if len(c.counts) < candidateCap {
-		c.counts[string(tok)] = 1
+	if len(c.counts) == candidateCap {
+		c.full = true
+		return
 	}
+	c.counts[string(tok)] = 1
 }
 
 // near is ordered cheapest test first: the shared-prefix family rule needs no
@@ -321,14 +379,12 @@ func (c *collector) near(tok []byte) bool {
 	return distance(c.term, tok, c.maxDist) <= c.maxDist
 }
 
-// absorb folds another range's counts into c.
-//
-// candidateCap bounds each range's map rather than their union, so a corpus cut
-// into k ranges may hold k times as many candidates as one pass would. That is a
-// memory bound and not an answer: on the real corpus the widest query shape
-// measured — a five-letter term over all three tiers, where the shared-prefix
-// family rule is loosest — reached 70 candidates against a cap of 4096.
+// absorb folds another worker's counts into c. The union may pass candidateCap,
+// which regather then settles. That is rare: on the real corpus the widest query
+// shape measured, a five-letter term over all three tiers, where the
+// shared-prefix family rule is loosest, reached 70 candidates.
 func (c *collector) absorb(other *collector) {
+	c.full = c.full || other.full
 	for tok, n := range other.counts {
 		c.counts[tok] += n
 	}

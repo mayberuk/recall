@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"github.com/mayberuk/recall/internal/fixtures"
-	"github.com/mayberuk/recall/internal/rank"
 	"github.com/mayberuk/recall/internal/render"
+	"github.com/mayberuk/recall/internal/scan"
 	"github.com/mayberuk/recall/internal/schema"
 )
 
@@ -20,7 +20,7 @@ func TestResolveSessionReportsAnAmbiguousPrefixWithACappedList(t *testing.T) {
 		{Session: "aaa44444"}, {Session: "aaa55555"}, {Session: "aaa66666"},
 		{Session: "bbb00000"},
 	}
-	_, err := resolveSession(turns, "aaa")
+	_, err := resolveSession(scan.Slice(turns), "aaa")
 	if err == nil {
 		t.Fatal("an ambiguous prefix resolved silently")
 	}
@@ -34,18 +34,18 @@ func TestResolveSessionReportsAnAmbiguousPrefixWithACappedList(t *testing.T) {
 
 func TestResolveSessionAcceptsAnExactID(t *testing.T) {
 	turns := []schema.Turn{{Session: "aaa11111"}, {Session: "aaa22222"}}
-	got, err := resolveSession(turns, "aaa22222")
+	got, err := resolveSession(scan.Slice(turns), "aaa22222")
 	if err != nil {
 		t.Fatalf("resolveSession: %v", err)
 	}
-	if got != "aaa22222" {
-		t.Errorf("got %q, want the exact id even though it is also a prefix of another", got)
+	if got.id != "aaa22222" {
+		t.Errorf("got %q, want the exact id even though it is also a prefix of another", got.id)
 	}
 }
 
 func TestResolveSessionReportsNoMatchForAnUnknownPrefix(t *testing.T) {
 	turns := []schema.Turn{{Session: "aaa11111"}}
-	if _, err := resolveSession(turns, "zzz"); err == nil {
+	if _, err := resolveSession(scan.Slice(turns), "zzz"); err == nil {
 		t.Fatal("an unknown prefix was accepted")
 	}
 }
@@ -82,7 +82,10 @@ func TestSessionTurnsOrdersTiedRecordsByTierRank(t *testing.T) {
 		{Session: "s", UUID: "u1", TS: "same", Tier: schema.TierConversation, Text: "reply"},
 		{Session: "s", UUID: "u1", TS: "same", Tier: schema.TierInvocation, Text: "call"},
 	}
-	got := sessionTurns(turns, "s")
+	got, err := sessionTurns(scan.Slice(turns), "s", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(got) != 3 {
 		t.Fatalf("got %d turns, want 3", len(got))
 	}
@@ -137,48 +140,6 @@ func TestClampBoundsAValueToTheRange(t *testing.T) {
 	}
 	if got := clamp(5, 0, 10); got != 5 {
 		t.Errorf("clamp(5, 0, 10) = %d, want 5 (unchanged)", got)
-	}
-}
-
-func matched(signal float64, occ int, ts string) rank.Matched {
-	return rank.Matched{Hit: schema.Hit{Turn: &schema.Turn{TS: ts}}, Occurrences: occ, Signal: signal}
-}
-
-// TestBestTurnsBreaksTiesInDeclaredOrder pins all four tiebreak levels named
-// in the doc comment: a turn's own signal leads, then how often it occurred,
-// then the session's own standing, then recency.
-func TestBestTurnsBreaksTiesInDeclaredOrder(t *testing.T) {
-	sessions := []rank.Session{
-		{ID: "low-score", Score: 1, Turnwise: []rank.Matched{matched(5, 1, "2026-08-01T00:00:00Z")}},
-		{ID: "high-score", Score: 9, Turnwise: []rank.Matched{matched(5, 1, "2026-08-02T00:00:00Z")}},
-		{ID: "top-signal", Score: 1, Turnwise: []rank.Matched{matched(9, 1, "2026-08-01T00:00:00Z")}},
-	}
-	got := bestTurns(sessions)
-	if len(got) != 3 {
-		t.Fatalf("got %d turns, want 3", len(got))
-	}
-	if got[0].Signal != 9 {
-		t.Errorf("first turn has signal %v, want the highest (9) to lead regardless of session score", got[0].Signal)
-	}
-	// Of the two signal-5 turns, the one from the higher-scoring session wins.
-	if got[1].TS != "2026-08-02T00:00:00Z" {
-		t.Errorf("second turn TS = %s, want the higher-scoring session's turn to come first among ties", got[1].TS)
-	}
-}
-
-func TestBestTurnsBreaksATieOnOccurrencesThenRecency(t *testing.T) {
-	sessions := []rank.Session{
-		{ID: "s", Score: 1, Turnwise: []rank.Matched{
-			matched(5, 1, "2026-08-01T00:00:00Z"),
-			matched(5, 3, "2026-07-01T00:00:00Z"),
-		}},
-	}
-	got := bestTurns(sessions)
-	if len(got) != 2 {
-		t.Fatalf("got %d turns, want 2", len(got))
-	}
-	if got[0].Occurrences != 3 {
-		t.Errorf("first turn has %d occurrences, want the higher count (3) to lead a signal tie", got[0].Occurrences)
 	}
 }
 

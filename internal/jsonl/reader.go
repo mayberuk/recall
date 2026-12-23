@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"sync"
 
 	"github.com/mayberuk/recall/internal/fperr"
 )
@@ -16,11 +17,13 @@ import (
 // One megabyte, because a cold pass over the author's 1.39 GB store measured
 // 1.024 s at 256 KB and 0.888 s here — 13% of the whole build, spent on read
 // syscalls. Four megabytes measured 0.914 s, no better, so the gain is in
-// cutting the syscall count rather than in the buffer being large. Nothing is
-// wasted on small files either: the smallest transcript in that store is over
-// 256 KB and the median is 391 KB, and only as many buffers exist as there are
-// workers.
+// cutting the syscall count rather than in the buffer being large.
 const readBuffer = 1 << 20
+
+// readers holds the buffers of closed files for the next ones: a pass over
+// thousands of transcripts would otherwise leave a megabyte of garbage behind
+// each.
+var readers = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, readBuffer) }}
 
 // Line is one physical line of a JSONL file.
 //
@@ -66,7 +69,9 @@ func OpenAt(path string, offset int64) (*Reader, error) {
 			return nil, fperr.New(fperr.CorpusUnreadable, "cannot seek %s to %d: %v", path, offset, err)
 		}
 	}
-	return newReader(path, f, bufio.NewReaderSize(f, readBuffer), offset), nil
+	br := readers.Get().(*bufio.Reader)
+	br.Reset(f)
+	return newReader(path, f, br, offset), nil
 }
 
 // NewReader streams r, reporting offsets as if r began at base. It exists so
@@ -95,7 +100,7 @@ func (r *Reader) Next() bool {
 }
 
 func (r *Reader) readLine() (ok, empty bool) {
-	if r.err != nil {
+	if r.err != nil || r.br == nil {
 		return false, false
 	}
 	start := r.off
@@ -153,10 +158,16 @@ func (r *Reader) Offset() int64 { return r.off }
 // Err reports the read error that stopped Next, if any. End of file is not one.
 func (r *Reader) Err() error { return r.err }
 
-// Close releases the underlying file. Safe on a Reader built by NewReader.
+// Close releases the underlying file, and the buffer the last Line and Record
+// point into. Safe on a Reader built by NewReader.
 func (r *Reader) Close() error {
 	if r.f == nil {
 		return nil
+	}
+	if r.br != nil {
+		r.br.Reset(nil)
+		readers.Put(r.br)
+		r.br, r.line = nil, Line{}
 	}
 	return r.f.Close()
 }

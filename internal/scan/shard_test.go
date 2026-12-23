@@ -14,10 +14,10 @@ import (
 // the given size. One range is the original single-pass algorithm; more is the
 // concurrent path.
 //
-// It raises GOMAXPROCS as well, because shardCount caps the range count at it: a
-// two-core CI runner would otherwise exercise two ranges where a sixteen-core
-// developer machine exercises sixteen, and more ranges is precisely where the
-// merge rule gets harder. Pinning it makes the shape of the test the same
+// It raises GOMAXPROCS as well, because that caps how many workers share the
+// ranges: a two-core CI runner would otherwise merge two workers' findings where
+// a sixteen-core developer machine merges twelve, and more is precisely where
+// the merge rule gets harder. Pinning it makes the shape of the test the same
 // everywhere.
 func withShardSize(t *testing.T, turnsPerRange int) {
 	t.Helper()
@@ -82,31 +82,8 @@ func TestTheRangeFloorTakesOnlyAUsableOverride(t *testing.T) {
 func TestShardingDoesNotChangeAnyAnswer(t *testing.T) {
 	corpus := shardCorpus(4000)
 	rnd := rand.New(rand.NewSource(7))
-
-	vocab := []string{"alpha", "bravo", "charlie", "delta", "echo", "zulu", "quebec", "absent"}
 	for round := range 300 {
-		var q Query
-		n := 1 + rnd.Intn(3)
-		text := ""
-		for range n {
-			if text != "" {
-				text += " "
-			}
-			text += vocab[rnd.Intn(len(vocab))]
-		}
-		q.Text = text
-		q.AllTerms = rnd.Intn(4) == 0
-		q.Exact = rnd.Intn(4) == 0
-		if rnd.Intn(5) == 0 {
-			q.Not = []string{vocab[rnd.Intn(len(vocab))]}
-		}
-		if rnd.Intn(6) == 0 {
-			q.Tiers = []schema.Tier{schema.TierConversation, schema.TierResult}
-		}
-		if rnd.Intn(8) == 0 {
-			q.Keep = func(tn *schema.Turn) bool { return tn.Author == schema.AuthorAssistant }
-		}
-
+		q := randomQuery(rnd)
 		sequential := searchWith(t, corpus, q, len(corpus)+1)
 		parallel := searchWith(t, corpus, q, 64)
 		if !reflect.DeepEqual(sequential, parallel) {
@@ -114,6 +91,32 @@ func TestShardingDoesNotChangeAnyAnswer(t *testing.T) {
 				round, q, describe(sequential, parallel))
 		}
 	}
+}
+
+// randomQuery draws on every word shardCorpus plants, one it does not, and two
+// misspellings, which send a search on to its later passes.
+func randomQuery(rnd *rand.Rand) Query {
+	vocab := []string{"alpha", "bravo", "charlie", "delta", "echo", "zulu", "quebec", "absent", "bravp", "quebeck"}
+	var q Query
+	for range 1 + rnd.Intn(3) {
+		if q.Text != "" {
+			q.Text += " "
+		}
+		q.Text += vocab[rnd.Intn(len(vocab))]
+	}
+	q.AllTerms = rnd.Intn(4) == 0
+	q.Exact = rnd.Intn(4) == 0
+	q.CountWords = rnd.Intn(4) == 0
+	if rnd.Intn(5) == 0 {
+		q.Not = []string{vocab[rnd.Intn(len(vocab))]}
+	}
+	if rnd.Intn(6) == 0 {
+		q.Tiers = []schema.Tier{schema.TierConversation, schema.TierResult}
+	}
+	if rnd.Intn(8) == 0 {
+		q.Keep = func(tn *schema.Turn) bool { return tn.Author == schema.AuthorAssistant }
+	}
+	return q
 }
 
 // TestShardingHoldsAtEveryShardCount widens the same claim across cut points,
@@ -257,7 +260,7 @@ func TestShardingCostsPerShardNotPerTurn(t *testing.T) {
 	const ranges = 8
 	measure := func(corpus []schema.Turn) (float64, int) {
 		withShardSize(t, len(corpus)/ranges)
-		return allocsPerSearch(5, func() { Search(corpus, q) }), shardCount(len(corpus))
+		return allocsPerSearch(5, func() { Search(corpus, q) }), Slice(corpus).Len()
 	}
 
 	few, fewRanges := measure(small)

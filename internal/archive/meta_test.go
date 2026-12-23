@@ -3,6 +3,8 @@ package archive
 import (
 	"encoding/binary"
 	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -60,19 +62,20 @@ func TestUnstampOfAnUnparseableStringIsTheZeroTime(t *testing.T) {
 // ends mid-varint must stop the walk rather than read past the end.
 func TestFramesStopAtATruncatedSeqVarint(t *testing.T) {
 	e := entry{Turn: schema.Turn{Session: "s", UUID: "u", TS: "2026-08-09T10:00:00.000Z", Text: "x"}, Seq: 300}
-	full := appendEntry(nil, e)
+	full := appendEntry(nil, &e)
 
 	// Seq is a multi-byte varint at 300 (0xac 0x02); cut the buffer so only the
 	// first continuation byte survives.
 	cut := len(full) - 1
-	b := framed(full[:cut], 1)
+	b := framedBytes(full[:cut], 1)
 
-	f, _, ok := openFrames(b)
-	if !ok {
-		t.Fatal("openFrames rejected a well-formed header")
+	_, head, _ := parseHeader(b, int64(len(b)))
+	if head == 0 {
+		t.Fatal("parseHeader rejected a well-formed header")
 	}
-	if _, good := f.next(); good {
-		t.Fatal("next() reported success over a truncated Seq varint")
+	f := frames{b: b, off: head}
+	if f.entry(&e) {
+		t.Fatal("entry reported success over a truncated Seq varint")
 	}
 	if !f.done() {
 		t.Error("a truncated frame did not mark the walk done")
@@ -102,46 +105,25 @@ func TestTurnsSkipsATierAlreadyReadThroughItsFile(t *testing.T) {
 	}
 }
 
-// TestEncodeTierDropsAnAdjacentByteIdenticalEntry is the guard against a
-// whole-file re-read adding a second copy: the same entry appearing twice in
-// a row after sorting is one turn, not two.
-func TestEncodeTierDropsAnAdjacentByteIdenticalEntry(t *testing.T) {
-	e := entry{Turn: schema.Turn{Session: "s", UUID: "u", TS: "2026-08-09T10:00:00.000Z", Text: "repeated"}, Seq: 0}
-
-	blob, kept := encodeTier([]entry{e, e})
-	if kept != 1 {
-		t.Fatalf("encodeTier kept %d entries for two identical ones, want 1", kept)
-	}
-	frames, _, ok := openFrames(blob)
-	if !ok {
-		t.Fatal("openFrames rejected the encoded blob")
-	}
-	var got []entry
-	for !frames.done() {
-		next, good := frames.next()
-		if !good {
-			t.Fatal("frames.next() failed decoding the encoded blob")
-		}
-		got = append(got, next)
-	}
-	if len(got) != 1 {
-		t.Fatalf("decoded %d entries from the blob, want 1", len(got))
-	}
-}
-
-// TestEncodeTierKeepsTwoEntriesThatDifferOnlyInSeq is the other half of the
-// adjacent-duplicate rule: two turns from the same record are not the same
-// entry, so the position they were stripped at must survive the dedup.
-func TestEncodeTierKeepsTwoEntriesThatDifferOnlyInSeq(t *testing.T) {
-	base := entry{Turn: schema.Turn{Session: "s", UUID: "u", TS: "2026-08-09T10:00:00.000Z", Text: "thinking then prose"}}
-	first := base
-	first.Seq = 0
-	second := base
+// TestWritingATierDropsARepeatedEntry is the guard against a whole-file re-read
+// adding a second copy: the same entry appearing twice in a row after sorting is
+// one turn, not two. Two turns of one record differ in Seq and are both kept.
+func TestWritingATierDropsARepeatedEntry(t *testing.T) {
+	e := entry{Turn: schema.Turn{Session: "s", UUID: "u", TS: "2026-08-09T10:00:00.000Z", Text: "repeated"}}
+	second := e
 	second.Seq = 1
+	list := []entry{e, e, second}
 
-	_, kept := encodeTier([]entry{first, second})
-	if kept != 2 {
-		t.Errorf("encodeTier kept %d entries that differ only in Seq, want 2", kept)
+	path := filepath.Join(t.TempDir(), "tier")
+	l, err := measure([]stream{&listStream{list: list}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.write(path, []stream{&listStream{list: list}}, func() {}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := decodeAll(t, tierFileBytes(t, path)), []entry{e, second}; !slices.Equal(got, want) {
+		t.Fatalf("wrote %+v, want %+v", got, want)
 	}
 }
 

@@ -86,13 +86,18 @@ func show(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	id, err := resolveSession(c.turns, words[0])
+	defer c.close()
+	found, err := resolveSession(c.src, words[0])
 	if err != nil {
 		return err
 	}
-
-	session := sessionTurns(c.turns, id)
-	res := scan.Search(session, scan.Query{Text: query, Tiers: tiers, NearbyMax: -1, CountWords: cmd.words})
+	c.unknown = c.view.Unknown()
+	id := found.id
+	session, err := sessionTurns(c.src, id, found.holds)
+	if err != nil {
+		return err
+	}
+	res := scan.Search(session, scan.Query{Text: query, Tiers: tiers, NearbyMax: -1, CountWords: cmd.words, PerTurn: true})
 	c.record(res)
 
 	ordered := onTiers(session, tiers)
@@ -225,82 +230,6 @@ func matchesIn(windows []render.Window) int {
 		}
 	}
 	return n
-}
-
-// resolveSession accepts a unique prefix, because a session id is 36 characters
-// and every one of them comes off another command's output.
-func resolveSession(turns []schema.Turn, prefix string) (string, error) {
-	if prefix == "" {
-		return "", fperr.New(fperr.ArgError, "show needs a session id")
-	}
-	matches := map[string]struct{}{}
-	for i := range turns {
-		id := turns[i].Session
-		if id == prefix {
-			return id, nil
-		}
-		if strings.HasPrefix(id, prefix) {
-			matches[id] = struct{}{}
-		}
-	}
-	ids := make([]string, 0, len(matches))
-	for id := range matches {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-
-	switch len(ids) {
-	case 0:
-		return "", fperr.New(fperr.NotFound, "no archived session id starts with %q", prefix)
-	case 1:
-		return ids[0], nil
-	default:
-		return "", fperr.New(fperr.ArgError, "%q matches %d sessions: %s", prefix, len(ids), strings.Join(head(ids, 5), " "))
-	}
-}
-
-func head(ids []string, n int) []string {
-	if len(ids) <= n {
-		return ids
-	}
-	return append(ids[:n:n], "…")
-}
-
-// sessionTurns is one session's turns in the order they were written. The
-// archive keeps a file per tier and returns them file by file, so a multi-tier
-// read arrives grouped by tier; without re-interleaving, show would print every
-// reply before any of the tool output that produced it.
-func sessionTurns(turns []schema.Turn, id string) []schema.Turn {
-	out := make([]schema.Turn, 0, 64)
-	for i := range turns {
-		if turns[i].Session == id {
-			out = append(out, turns[i])
-		}
-	}
-	slices.SortStableFunc(out, func(a, b schema.Turn) int {
-		if c := strings.Compare(a.TS, b.TS); c != 0 {
-			return c
-		}
-		if c := strings.Compare(a.UUID, b.UUID); c != 0 {
-			return c
-		}
-		return tierRank(a.Tier) - tierRank(b.Tier)
-	})
-	return out
-}
-
-// tierRank is the order internal/strip emits one record's turns in, which is
-// the order the archive's own sort recorded and the only way to put a record's
-// prose back in front of the call it made.
-func tierRank(t schema.Tier) int {
-	switch t {
-	case schema.TierInvocation:
-		return 1
-	case schema.TierResult:
-		return 2
-	default:
-		return 0
-	}
 }
 
 // onTiers keeps what show will print. A tier this build does not recognise is

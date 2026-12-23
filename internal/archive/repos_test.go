@@ -47,15 +47,55 @@ func scopes(all []schema.Turn) map[string]func(string) bool {
 	return out
 }
 
-// mapping reports whether this platform maps tier files, which is the only
+// identified reports whether this platform identifies files, which is the only
 // place a summary is written or blocks are skipped. Elsewhere every scoped read
-// is a whole read, and only the equality checks apply.
-func mapping(s *Store) bool {
-	data, _, ok := mapIdentified(s.TierPath(schema.TierConversation))
-	if ok {
-		unmap(data)
+// reads every block, and only the equality checks apply.
+func identified(t *testing.T, path string) (fileID, bool) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return ok
+	return identify(info)
+}
+
+func skipUnlessIdentified(t *testing.T, s *Store) {
+	t.Helper()
+	if _, ok := identified(t, s.TierPath(schema.TierConversation)); !ok {
+		t.Skip("files are not identified on this platform, so no summary is written")
+	}
+}
+
+// scoped is one read of the turns keep accepts, how many blocks it took, and a
+// second read of every turn from the same open files.
+type scoped struct {
+	turns  []schema.Turn
+	blocks int
+	view   *View
+}
+
+func readScoped(t *testing.T, s *Store, keep func(string) bool, want ...schema.Tier) (scoped, error) {
+	t.Helper()
+	v, err := (&Group{stores: []*Store{s}}).Open(want...)
+	if err != nil {
+		return scoped{}, err
+	}
+	t.Cleanup(func() { _ = v.Close() })
+	b, err := v.Blocks(keep)
+	if err != nil {
+		return scoped{}, err
+	}
+	got, err := readBlocks(b)
+	return scoped{bare(got), b.Len(), v}, err
+}
+
+func (r scoped) rest() (scoped, error) {
+	b, err := r.view.Blocks(nil)
+	if err != nil {
+		return scoped{}, err
+	}
+	got, err := readBlocks(b)
+	return scoped{bare(got), b.Len(), r.view}, err
 }
 
 func scopedStore(t *testing.T) (*Store, fixtures.Corpus) {
@@ -67,40 +107,45 @@ func scopedStore(t *testing.T) (*Store, fixtures.Corpus) {
 	return s, c
 }
 
-// checkScoped holds TurnsWhere to its contract for every scope: filtering what
-// it returns gives what filtering Turns gives, and all gives Turns. It returns
-// whether any scope read fewer turns than the archive holds.
+// checkScoped holds a scoped read to its contract for every scope: it returns
+// what filtering every turn would, and the same open files still give them all.
+// It returns whether any scope read fewer blocks than there are.
 func checkScoped(t *testing.T, s *Store, what string) bool {
 	t.Helper()
-	all := mustTurns(t, s)
+	whole, err := readScoped(t, s, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := whole.turns
 	if len(reposIn(all)) < 3 {
 		t.Fatalf("%s: the fixture carries %d repos; skipping needs several", what, len(reposIn(all)))
 	}
 	narrowed := false
 	for name, keep := range scopes(all) {
-		got, rest, err := s.TurnsWhere(keep)
+		got, err := readScoped(t, s, keep)
 		if err != nil {
 			t.Fatalf("%s, %s: %v", what, name, err)
 		}
-		sameTurns(t, what+", "+name, inRepo(got, keep), inRepo(all, keep))
-		whole, err := rest()
+		sameTurns(t, what+", "+name, got.turns, inRepo(all, keep))
+		rest, err := got.rest()
 		if err != nil {
 			t.Fatalf("%s, %s: all: %v", what, name, err)
 		}
-		sameTurns(t, what+", "+name+", all", whole, all)
-		narrowed = narrowed || len(got) < len(all)
+		sameTurns(t, what+", "+name+", all", rest.turns, all)
+		narrowed = narrowed || got.blocks < rest.blocks
 	}
 	return narrowed
 }
 
-func TestTurnsWhereKeepsEveryTurnInScope(t *testing.T) {
+func TestAScopedReadKeepsEveryTurnInScope(t *testing.T) {
 	s, _ := scopedStore(t)
-	if !checkScoped(t, s, "base only") && mapping(s) {
+	if !checkScoped(t, s, "base only") {
+		skipUnlessIdentified(t, s)
 		t.Fatal("no scope skipped a block, so nothing here tests skipping")
 	}
 }
 
-func TestTurnsWhereMergesTheTail(t *testing.T) {
+func TestAScopedReadMergesTheTail(t *testing.T) {
 	shrinkBlocks(t, 2<<10)
 	c := corpus(t)
 	restore := cut(t, c.Path(fixtures.FileNeedle))
@@ -112,14 +157,15 @@ func TestTurnsWhereMergesTheTail(t *testing.T) {
 	if len(tailFiles(t, s)) == 0 {
 		t.Fatal("the update wrote no tail")
 	}
-	if !checkScoped(t, s, "base and tail") && mapping(s) {
+	if !checkScoped(t, s, "base and tail") {
+		skipUnlessIdentified(t, s)
 		t.Fatal("no scope skipped a block, so nothing here tests skipping")
 	}
 }
 
 // Every way a summary can fail to describe the base it sits beside must read
 // that tier whole, never trust it.
-func TestTurnsWhereReadsWholeOnASummaryItCannotTrust(t *testing.T) {
+func TestAScopedReadReadsWholeOnASummaryItCannotTrust(t *testing.T) {
 	for name, spoil := range map[string]func(t *testing.T, s *Store){
 		"missing": func(t *testing.T, s *Store) {
 			if err := os.Remove(s.reposPath(schema.TierConversation)); err != nil {
@@ -151,16 +197,14 @@ func TestTurnsWhereReadsWholeOnASummaryItCannotTrust(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			data, was, _ := mapIdentified(path)
-			unmap(data)
+			was, _ := identified(t, path)
 			if err := os.WriteFile(path, b, 0o644); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Chtimes(path, time.Now(), info.ModTime()); err != nil {
 				t.Fatal(err)
 			}
-			data, now, _ := mapIdentified(path)
-			unmap(data)
+			now, _ := identified(t, path)
 			if now == was {
 				t.Skip("this filesystem's clock did not advance the ctime across the rewrite")
 			}
@@ -179,23 +223,24 @@ func TestTurnsWhereReadsWholeOnASummaryItCannotTrust(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, _ := scopedStore(t)
-			if !mapping(s) {
-				t.Skip("tier files are not mapped here, so no summary is written")
-			}
-			all, err := s.Turns(schema.TierConversation)
+			skipUnlessIdentified(t, s)
+			whole, err := readScoped(t, s, nil, schema.TierConversation)
 			if err != nil {
 				t.Fatal(err)
 			}
-			keep := func(r string) bool { return r == reposIn(all)[0] }
-			if got, _, _ := s.TurnsWhere(keep, schema.TierConversation); len(got) == len(all) {
+			keep := func(r string) bool { return r == reposIn(whole.turns)[0] }
+			if got, _ := readScoped(t, s, keep, schema.TierConversation); got.blocks == whole.blocks {
 				t.Fatal("the intact summary skipped nothing, so this case proves nothing")
 			}
 			spoil(t, s)
-			got, _, err := s.TurnsWhere(keep, schema.TierConversation)
+			got, err := readScoped(t, s, keep, schema.TierConversation)
 			if err != nil {
 				t.Fatal(err)
 			}
-			sameTurns(t, name, got, all)
+			if got.blocks != whole.blocks {
+				t.Errorf("read %d of %d blocks on the word of a summary it cannot trust", got.blocks, whole.blocks)
+			}
+			sameTurns(t, name, got.turns, inRepo(whole.turns, keep))
 		})
 	}
 }
@@ -217,23 +262,25 @@ func TestAnUnrepresentableBlockCountIsDamageNotAPanic(t *testing.T) {
 	if err := os.WriteFile(path, damaged, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, ok := openFrames(damaged); ok {
-		t.Fatal("openFrames accepted a block count of 2^63")
+	if marks, _, _ := parseHeader(damaged, int64(len(damaged))); marks != nil {
+		t.Fatal("parseHeader accepted a block count of 2^63")
 	}
 	s.summarize()
 }
 
-// all reads the files the scoped read opened, so a fold that lands between the
-// two cannot make the wider probe see an archive the search did not.
-func TestTurnsWhereAllReadsTheFilesItStartedFrom(t *testing.T) {
+// The wider probe reads the files the scoped read opened, so a fold that lands
+// between the two cannot make it see an archive the search did not.
+func TestAWiderReadUsesTheFilesTheScopedOneOpened(t *testing.T) {
 	shrinkBlocks(t, 2<<10)
 	c := corpus(t)
 	restore := cut(t, c.Path(fixtures.FileNeedle))
 	s := storeWith(t, c.Root, "", tieredStrip)
 	mustUpdate(t, s)
-	before := mustTurns(t, s)
-	keep := func(r string) bool { return r == reposIn(before)[0] }
-	_, rest, err := s.TurnsWhere(keep)
+	before, err := readScoped(t, s, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	search, err := readScoped(t, s, func(r string) bool { return r == reposIn(before.turns)[0] })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,37 +289,34 @@ func TestTurnsWhereAllReadsTheFilesItStartedFrom(t *testing.T) {
 	foldNext(t)
 	other := storeWith(t, c.Root, s.Dir(), tieredStrip)
 	mustUpdate(t, other)
-	if len(mustTurns(t, other)) == len(before) {
+	if len(mustTurns(t, other)) == len(before.turns) {
 		t.Fatal("the fold added no turns, so this case proves nothing")
 	}
 
-	whole, err := rest()
+	whole, err := search.rest()
 	if err != nil {
 		t.Fatal(err)
 	}
-	sameTurns(t, "all after a fold", whole, before)
+	sameTurns(t, "all after a fold", whole.turns, before.turns)
 }
 
-// A skipped block is never decoded, so damage inside one surfaces when the rest
-// is read, not as a silently short answer from it.
-func TestTurnsWhereReportsDamageInASkippedBlockWhenAllReadsIt(t *testing.T) {
+// A skipped block is never read, so damage inside one surfaces when the rest is,
+// not as a silently short answer from it.
+func TestDamageInASkippedBlockIsReportedByTheReadThatNeedsIt(t *testing.T) {
 	s, _ := scopedStore(t)
+	skipUnlessIdentified(t, s)
 	all := mustTurns(t, s)
 	keep := func(r string) bool { return r == reposIn(all)[0] }
 
 	path := s.TierPath(schema.TierConversation)
-	data, _, ok := mapIdentified(path)
-	if !ok {
-		t.Skip("tier files are not mapped on this platform")
-	}
+	data := tierFileBytes(t, path)
+	marks, _, _ := parseHeader(data, int64(len(data)))
 	sm, _ := readSummary(s.reposPath(schema.TierConversation))
 	pick, _ := sm.picks(keep)
-	_, marks, _ := openFrames(data)
 	victim := slices.Index(pick, false)
 	if victim < 0 {
 		t.Fatal("every block holds the repo, so nothing is skipped")
 	}
-	unmap(data)
 
 	f, err := os.OpenFile(path, os.O_WRONLY, 0)
 	if err != nil {
@@ -281,24 +325,22 @@ func TestTurnsWhereReportsDamageInASkippedBlockWhenAllReadsIt(t *testing.T) {
 	// Overwriting a block's first varint with continuation bytes leaves the
 	// block undecodable. The summary is stamped with whatever identity the file
 	// has now, so this is damage the summary cannot see, such as a bad sector.
-	if _, err := f.WriteAt([]byte{0xff, 0xff, 0xff, 0xff}, int64(marks[victim].off)); err != nil {
+	if _, err := f.WriteAt([]byte{0xff, 0xff, 0xff, 0xff}, marks[victim].off); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	data2, id2, _ := mapIdentified(path)
-	unmap(data2)
-	sm.id = id2
+	sm.id, _ = identified(t, path)
 	if err := os.WriteFile(s.reposPath(schema.TierConversation), sm.encode(), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, _, err := s.TurnsWhere(keep, schema.TierConversation); err != nil {
+	got, err := readScoped(t, s, keep, schema.TierConversation)
+	if err != nil {
 		t.Fatalf("the scoped read decoded the damaged block: %v", err)
 	}
-	_, rest, _ := s.TurnsWhere(keep, schema.TierConversation)
-	if _, err := rest(); err == nil {
+	if _, err := got.rest(); err == nil {
 		t.Fatal("reading the rest returned no error over a damaged block")
 	}
 }
@@ -311,20 +353,18 @@ func TestUpdateKeepsASummaryBesideEachBase(t *testing.T) {
 	restore := cut(t, c.Path(fixtures.FileNeedle))
 	s := storeWith(t, c.Root, "", tieredStrip)
 	mustUpdate(t, s)
-	if !mapping(s) {
-		t.Skip("tier files are not mapped here, so no summary is written")
-	}
+	skipUnlessIdentified(t, s)
 	described := func(what string) {
 		for _, tier := range tierFiles {
-			data, id, ok := mapIdentified(s.TierPath(tier))
-			if !ok {
-				continue
+			fr, err := openFramed(s.TierPath(tier))
+			if err != nil {
+				t.Fatal(err)
 			}
+			defer fr.close()
 			sm, ok := readSummary(s.reposPath(tier))
-			if !ok || !sm.describes(data, id) {
+			if !ok || !sm.describes(fr.head, len(fr.marks), fr.id) {
 				t.Fatalf("%s: %s has no summary describing it", what, tier)
 			}
-			unmap(data)
 		}
 	}
 	described("cold build")

@@ -4,7 +4,6 @@ import (
 	"flag"
 	"io"
 	"os"
-	"sort"
 	"time"
 
 	"github.com/mayberuk/recall/internal/rank"
@@ -57,11 +56,16 @@ func when(args []string, out io.Writer) error {
 		return err
 	}
 
-	s := c.search(q, f, rank.Chronological)
-	if c.loadErr != nil {
-		return c.loadErr
+	defer c.close()
+
+	s, err := c.search(q, f, rank.Chronological)
+	if err != nil {
+		return err
 	}
-	sessions, limits := sessionViews(s.ranked.Sessions, f.Limit, f.Hits)
+	sessions, limits, err := c.sessionViews(s.ranked.Sessions, f.Limit, f.Hits)
+	if err != nil {
+		return err
+	}
 
 	first, last := span(s.ranked.Sessions)
 	view := render.When{
@@ -71,13 +75,12 @@ func when(args []string, out io.Writer) error {
 		Hits:     s.ranked.HitCount,
 		First:    render.Day(first),
 		Last:     render.Day(last),
-		Buckets:  buckets(s.ranked),
+		Buckets:  buckets(s.ranked.Facets.Month),
 		Sessions: sessions,
 	}
 	if len(sessions) == 0 {
-		view.Elsewhere, view.Terms = c.elsewhere(q, f, s.scope)
-		if c.loadErr != nil {
-			return c.loadErr
+		if view.Elsewhere, view.Terms, err = c.elsewhere(q, f, s.scope); err != nil {
+			return err
 		}
 		if len(view.Terms) == 0 && len(view.Elsewhere) == 0 {
 			view.Terms = termViews(s.scan.Terms)
@@ -119,30 +122,10 @@ func span(sessions []rank.Session) (first, last time.Time) {
 
 // buckets is the timeline, by month. Months rather than days because the corpus
 // spans weeks and a daily histogram is mostly empty rows.
-func buckets(r rank.Result) []render.Bucket {
-	hits := map[string]int{}
-	sessions := map[string]map[string]struct{}{}
-	for _, s := range r.Sessions {
-		for _, h := range s.Hits {
-			if h.TS == "" {
-				continue
-			}
-			t, err := time.Parse(time.RFC3339, h.TS)
-			if err != nil {
-				continue
-			}
-			key := t.UTC().Format("2006-01")
-			hits[key] += rank.Matches(h)
-			if sessions[key] == nil {
-				sessions[key] = map[string]struct{}{}
-			}
-			sessions[key][s.ID] = struct{}{}
-		}
+func buckets(months []rank.Facet) []render.Bucket {
+	out := make([]render.Bucket, 0, len(months))
+	for _, m := range months {
+		out = append(out, render.Bucket{Month: m.Value, Hits: m.Hits, Sessions: m.Sessions})
 	}
-	out := make([]render.Bucket, 0, len(hits))
-	for month, n := range hits {
-		out = append(out, render.Bucket{Month: month, Hits: n, Sessions: len(sessions[month])})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Month < out[j].Month })
 	return out
 }

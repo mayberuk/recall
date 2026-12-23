@@ -2,9 +2,14 @@ package scan
 
 import (
 	"fmt"
+	"math/rand"
 	"reflect"
+	"runtime"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mayberuk/recall/internal/schema"
 )
@@ -122,5 +127,119 @@ func TestASuggestedWordIsCountedInEveryRangeItAppearsIn(t *testing.T) {
 			t.Errorf("%d turns per range offered %q second with %d occurrences, want \"cursos\" with %d",
 				per, nearby[1].Text, nearby[1].Count, cursos)
 		}
+	}
+}
+
+// slowFirst is a corpus whose first block takes longest to read, so that another
+// worker is through the later ones before it.
+type slowFirst struct{ Source }
+
+func (s slowFirst) Read(i int, dst *schema.Batch) error {
+	if i == 0 {
+		time.Sleep(20 * time.Millisecond)
+	}
+	return s.Source.Read(i, dst)
+}
+
+// A term may have more words near it than are collected. The ones that count are
+// the first in the archive, not the first a worker came to: a word met after the
+// cap is not offered, let alone searched for in the caller's place.
+func TestTheWordsCollectedAreTheFirstOfTheCorpusHoweverItIsCut(t *testing.T) {
+	var filling []string
+	for i := range candidateCap {
+		filling = append(filling, fmt.Sprintf("abcd%04d", i))
+	}
+	corpus := []schema.Turn{
+		turnOf("s1", "u1", schema.AuthorAssistant, strings.Join(filling, " ")),
+		turnOf("s1", "u2", schema.AuthorAssistant, "abcdy abcd0007"),
+	}
+	for _, per := range []int{1, 2} {
+		withShardSize(t, per)
+		for name, query := range map[string]string{"alone": "abcdz", "beside a word that is there": "abcdz abcd0001"} {
+			res, err := Measure(slowFirst{Slice(corpus)}, Query{Text: query, NearbyMax: 2 * candidateCap})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Match.Expanded) != 0 {
+				t.Errorf("%d turns to a block, %s: searched for %+v instead", per, name, res.Match.Expanded)
+			}
+			if name != "alone" {
+				continue
+			}
+			got := report(t, res, "abcdz").Nearby
+			if len(got) != candidateCap || slices.Contains(names(got), "abcdy") {
+				t.Errorf("%d turns to a block: %d words offered, abcdy among them: %v", per, len(got), slices.Contains(names(got), "abcdy"))
+			}
+			for _, w := range got {
+				if want := map[bool]int{true: 2, false: 1}[w.Text == "abcd0007"]; w.Count != want {
+					t.Errorf("%d turns to a block: %s counted %d times, want %d", per, w.Text, w.Count, want)
+				}
+			}
+		}
+	}
+}
+
+// A search may read the corpus five times over. What its predicate turned down is
+// reported to the caller as a number of turns, so each counts once. One of a tier
+// that is not searched was never turned down.
+func TestATurnTurnedDownIsCountedOnceHoweverManyPassesASearchMakes(t *testing.T) {
+	corpus := shardCorpus(300)
+	corpus = append(corpus, turnOf("other", "x", schema.AuthorAssistant, "the cursor moved"))
+	own := 0
+	for _, turn := range corpus {
+		if turn.Session == corpus[0].Session && turn.Tier == schema.TierConversation {
+			own++
+		}
+	}
+	accepts := func(turn *schema.Turn) bool { return turn.Session != corpus[0].Session }
+	for _, interleaved := range []bool{false, true} {
+		for query, passes := range map[string]int{"cursor": 1, "curson": 3, "curson moved": 3, "nothinglikeit": 2} {
+			var counted atomic.Int64
+			res, err := Measure(cutUp(rand.New(rand.NewSource(1)), corpus, 9, interleaved), Query{
+				Text: query, Again: accepts, Keep: func(turn *schema.Turn) bool {
+					if !accepts(turn) {
+						counted.Add(1)
+						return false
+					}
+					return true
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Passes != passes {
+				t.Fatalf("%q took %d passes, want %d", query, res.Passes, passes)
+			}
+			if n := counted.Load(); n != int64(own) {
+				t.Errorf("%q, interleaved %v: %d turns counted, want the %d there are", query, interleaved, n, own)
+			}
+		}
+	}
+}
+
+// Over several stores read as one, a worker can fill up on turns that come late
+// in the corpus and turn away a word from an early one.
+func TestAWordTurnedAwayIsCollectedIfItCameFirst(t *testing.T) {
+	var filling []string
+	for i := range candidateCap {
+		filling = append(filling, fmt.Sprintf("abcd%04d", i))
+	}
+	src := &lentSource{
+		turns: []schema.Turn{
+			turnOf("s1", "u1", schema.AuthorAssistant, "abcdy"),
+			turnOf("s2", "u2", schema.AuthorAssistant, strings.Join(filling, " ")),
+		},
+		blocks: [][]int{{1}, {0}}, interleaved: true,
+	}
+	procs := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(procs)
+	res, err := Measure(src, Query{Text: "abcdz", Exact: true, NearbyMax: 2 * candidateCap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := names(report(t, res, "abcdz").Nearby)
+	if len(got) != candidateCap || !slices.Contains(got, "abcdy") || slices.Contains(got, filling[candidateCap-1]) {
+		t.Errorf("%d words offered; the first in the corpus among them: %v, the last: %v",
+			len(got), slices.Contains(got, "abcdy"), slices.Contains(got, filling[candidateCap-1]))
 	}
 }

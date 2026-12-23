@@ -16,10 +16,10 @@ import (
 	"github.com/mayberuk/recall/internal/schema"
 )
 
-// framed wraps hand-built frame bytes in a tier file's header, declaring one
+// framedBytes wraps hand-built frame bytes in a tier file's header, declaring one
 // block over them, so a test that needs a deliberately malformed body does not
 // have to restate the header format to get there.
-func framed(body []byte, turns int) []byte {
+func framedBytes(body []byte, turns int) []byte {
 	b := append([]byte(tierMagic), 1)
 	b = binary.AppendUvarint(b, 0)
 	b = binary.AppendUvarint(b, uint64(turns))
@@ -252,4 +252,33 @@ func tinyCorpus(t *testing.T, files map[string]string) string {
 		}
 	}
 	return root
+}
+
+// Turns is every turn of the wanted tiers in corpus order, for a test that has
+// something to say about all of them at once.
+func (s *Store) Turns(want ...schema.Tier) ([]schema.Turn, error) {
+	return (&Group{stores: []*Store{s}}).TurnsWhere(nil, want...)
+}
+
+func (g *Group) Turns(want ...schema.Tier) ([]schema.Turn, error) { return g.TurnsWhere(nil, want...) }
+
+func (g *Group) TurnsWhere(keep func(repo string) bool, want ...schema.Tier) ([]schema.Turn, error) {
+	v, err := g.Open(want...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = v.Close() }()
+	blocks, err := v.Blocks(keep)
+	if err != nil {
+		return nil, err
+	}
+	var out []schema.Turn
+	err = blocks.Walk(func(_, _ int, t *schema.Turn) bool {
+		out = append(out, t.Clone())
+		return true
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }

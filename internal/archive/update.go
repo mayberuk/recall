@@ -10,9 +10,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/mayberuk/recall/internal/atomicfile"
 	"github.com/mayberuk/recall/internal/fperr"
 	"github.com/mayberuk/recall/internal/jsonl"
 	"github.com/mayberuk/recall/internal/schema"
@@ -163,6 +163,17 @@ func (s *Store) sourceAt(path string) (source, error) {
 	return source{rel: filepath.ToSlash(rel), path: path}, nil
 }
 
+// tailCeiling is how large the tail files may grow before an update folds them
+// into the base files. Every update rewrites the tail of each tier it touched,
+// so this bounds what one call writes; a fold rewrites every base file, which
+// measured 5 GB against about 50 MB of new turns a day.
+var tailCeiling int64 = 32 << 20
+
+// compactFloor is the base size below which every update folds its new turns
+// straight in. Rewriting a small archive costs less than carrying a tail, and
+// it keeps a small archive's files exactly those a cold build would write.
+var compactFloor int64 = 64 << 20
+
 // Update brings the archive level with the corpus and reports what it did.
 //
 // New turns go to the tail files, and only a tail past tailCeiling is folded
@@ -211,7 +222,8 @@ func (s *Store) update() (Result, error) {
 	res.FilesSkipped = len(now.mark)
 
 	rewrite := res.Rebuilt || len(jobs) > 0 || s.strayTail(prev)
-	var st held
+	st := &held{}
+	defer func() { st.close() }()
 	if rewrite {
 		var ok bool
 		if st, ok, err = s.loadHeld(prev, res.Rebuilt); err != nil {
@@ -221,6 +233,7 @@ func (s *Store) update() (Result, error) {
 			// An index read from disk carries no content range, and a rebuild
 			// takes the range from the index.
 			if !st.scanned {
+				st.close()
 				if st, _, err = s.loadHeld(prev, true); err != nil {
 					return res, err
 				}
@@ -234,18 +247,23 @@ func (s *Store) update() (Result, error) {
 		}
 	}
 
-	var entries []entry
-	seen := map[string]bool{}
-	touched := map[schema.Tier]bool{}
-	for i, rr := range s.readAll(jobs) {
-		j := jobs[i]
+	in := s.intake(st)
+	defer in.fresh.close()
+	err = s.readAll(jobs, func(i int, b batch) error {
+		if err := in.take(b.arrivals); err != nil {
+			return err
+		}
+		if b.done == nil {
+			return nil
+		}
+		rr, j := b.done, jobs[i]
 		res.Tally.Merge(rr.tally)
 		res.RecordsRead += rr.records
 		if rr.err != nil {
 			var fe *fperr.Error
 			if errors.As(rr.err, &fe) && fe.Code == fperr.SourceVanished {
 				res.Vanished = append(res.Vanished, j.src.rel)
-				continue
+				return nil
 			}
 			res.Unreadable = append(res.Unreadable, j.src.rel)
 		}
@@ -254,10 +272,6 @@ func (s *Store) update() (Result, error) {
 		} else {
 			res.FilesAppended++
 		}
-		var added, collapsed int
-		entries, added, collapsed = merge(entries, rr.entries, seen, st.holds, touched)
-		res.TurnsAdded += added
-		res.Collapsed += collapsed
 		now.mark[j.src.rel] = rr.mark
 		now.mtime[j.src.rel] = j.src.mtime
 		// A resumed read only saw the bytes past the mark, so it cannot know the
@@ -271,64 +285,248 @@ func (s *Store) update() (Result, error) {
 		if oldest != 0 {
 			now.oldest[j.src.rel] = oldest
 		}
+		return nil
+	})
+	if err != nil {
+		return res, err
 	}
+	res.TurnsAdded, res.Collapsed = in.added, in.collapsed
 	cov.MaxFileSkew, cov.MaxSkewFile = skew(now)
 
-	// Repo resolution runs here, after the parallel reads, so the injected
-	// resolver is only ever called from one goroutine: it shells out to git. A
-	// turn that arrived with an identity keeps it — a decoder that read one
-	// out of the transcript knows more than a walk from the cwd can.
-	repos := map[string]string{}
-	for i := range entries {
-		if entries[i].Repo == "" {
-			entries[i].Repo = s.repo(entries[i].CWD, repos)
+	return s.commit(res, cov, prev, in, now, rewrite)
+}
+
+// intakeOf folds what the transcripts yield into one update's new turns.
+type intakeOf struct {
+	s     *Store
+	held  *held
+	fresh *gathered
+
+	// seen is the records met in this run, by session and uuid, which is what
+	// makes the collapsed count mean the same thing on a cold build and on a
+	// forced re-read: meeting an already-archived record again is the same copy,
+	// not another one. Digests, because the keys themselves are 73 bytes a
+	// record and a first build meets every record there is.
+	seen map[digest]struct{}
+
+	// repos memoizes the injected resolver, which shells out to git: 144
+	// distinct cwd values carry about 266,000 records between them.
+	repos map[string]string
+
+	touched          map[schema.Tier]bool
+	sessions         map[digest]bool
+	span             contentSpan
+	added, collapsed int
+	frame            []byte
+}
+
+func (s *Store) intake(st *held) *intakeOf {
+	return &intakeOf{
+		s: s, held: st, fresh: newGathered(s.dir),
+		seen: map[digest]struct{}{}, repos: map[string]string{},
+		touched: map[schema.Tier]bool{}, sessions: map[digest]bool{},
+	}
+}
+
+// take folds one file's turns in, dropping any record already held for that
+// session: 9,473 uuids appear in more than one file because resumed sessions
+// carry prior records forward. A record's turns are contiguous, and a second sighting
+// inside one run skips the record whole — otherwise a record yielding a
+// conversation turn and an invocation turn would lose the second. Whether a turn
+// is archived is asked per turn, because each tier file is replaced by its own
+// rename and a crash between two can leave a record in one file only.
+//
+// It is called from one goroutine, because the injected resolver shells out.
+func (in *intakeOf) take(list []arrival) error {
+	skip := false
+	for i := range list {
+		e := &list[i].entry
+		if list[i].first {
+			skip = false
+			if e.UUID != "" {
+				key := dedupDigest(e)
+				if _, met := in.seen[key]; met {
+					in.collapsed++
+					skip = true
+				}
+				in.seen[key] = struct{}{}
+			}
+		}
+		if skip {
+			continue
+		}
+		if e.UUID != "" {
+			got, err := in.held.holdsRecord(recordDigest(e))
+			if err != nil {
+				return err
+			}
+			if got {
+				continue
+			}
+		}
+		in.touched[fileFor(e.Tier)] = true
+		in.added++
+		// A turn that arrived with an identity keeps it: a decoder that read one
+		// out of the transcript knows more than a walk from the cwd can.
+		if e.Repo == "" {
+			e.Repo = in.repo(e.CWD)
+		}
+		if e.UUID == "" {
+			got, err := in.holdsFrame(&list[i])
+			if err != nil {
+				return err
+			}
+			if got {
+				continue
+			}
+		}
+		in.span.widen(e.TS)
+		in.sessions[digestString(e.Session)] = true
+		if err := in.fresh.add(*e); err != nil {
+			return err
 		}
 	}
+	return nil
+}
 
-	return s.commit(res, cov, prev, &st, entries, now, rewrite, touched)
+// holdsFrame reports whether a uuid-less turn is already archived. Such a turn
+// has no dedup key, so a whole-file re-read yields it again, and only an
+// identical frame can say so. An archive written before its decoder left
+// repeated text out holds the turn with that text in, and that counts too:
+// otherwise the shorter copy would be archived beside it.
+func (in *intakeOf) holdsFrame(a *arrival) (bool, error) {
+	in.frame = appendEntry(in.frame[:0], &a.entry)
+	got, err := in.held.holdsFrame(digestBytes(in.frame))
+	if got || err != nil || a.whole == nil {
+		return got, err
+	}
+	a.whole.Repo = a.Repo
+	in.frame = appendEntry(in.frame[:0], a.whole)
+	return in.held.holdsFrame(digestBytes(in.frame))
+}
+
+func (in *intakeOf) repo(cwd string) string {
+	if v, ok := in.repos[cwd]; ok {
+		return v
+	}
+	v := in.s.resolve(cwd)
+	in.repos[cwd] = v
+	return v
+}
+
+// dedupDigest identifies one record inside one session. Session is part of the
+// key because a fork keeps the record uuid and writes a new sessionId: 3,402
+// uuids carry more than one session over the real store, and keying on uuid
+// alone deletes those turns from every session but the first one walked, which
+// is the silent false negative the dedup rule exists to avoid causing.
+func dedupDigest(e *entry) digest {
+	var stack [128]byte
+	return digestBytes(append(append(append(stack[:0], e.Session...), 0), e.UUID...))
 }
 
 // held is what the archive already holds, as far as an update needs to know it
-// to fold new turns in: the base files by digest, and the tails whole.
+// to fold new turns in: the base and the tails by digest, and the tail files
+// themselves, open.
 type held struct {
-	keys     keyIndex
-	tails    map[schema.Tier][]entry
-	tailKeys map[digest]bool
+	base  baseKeys
+	tails map[schema.Tier]*heldTail
+
+	// inTails is the record and frame digests the tails hold, less what the base
+	// also has.
+	inTails map[digest]bool
+
+	// newer is the sessions the tails hold that the base does not.
+	newer map[digest]bool
+
+	// span is the tails' content range.
+	span contentSpan
 
 	// dirty marks a tail that must be rewritten whether or not this run adds to
 	// it: one the metadata does not describe, or one holding turns the base
 	// already has, both of which a crash between a fold's steps leaves behind.
 	dirty map[schema.Tier]bool
 
-	// scanned is set when the key index was rebuilt from the base rather than
-	// read, so it is written out with whatever this run commits.
+	// index is the base's keys in memory, filled by a rebuild's scan or by a
+	// fold. scanned is set by the first, so it is written out with whatever this
+	// run commits.
+	index   *keyIndex
 	scanned bool
+
+	// torn is the base files that scan found damaged.
+	torn map[schema.Tier]bool
 
 	// read is each tail file as loadHeld found it, so it is removed only if it
 	// is still that file.
 	read map[schema.Tier]os.FileInfo
 }
 
-// holds reports whether e's record is already archived in e's tier file.
-func (h *held) holds(e entry) bool {
-	d := recordDigest(e)
-	return h.tailKeys[d] || h.keys.holdsRecord(d)
+// heldTail is one tail file and which of its turns the base already holds.
+type heldTail struct {
+	framed
+	torn    bool
+	repeats map[digest]bool
+	kept    int
 }
 
-// loadHeld reads the tails and the key index. Every tail file that frames is
-// read, whatever the metadata says: a tail only ever holds real turns, and the
-// ones the base already has are dropped here by digest. A rebuild rescans the
-// base rather than trust an index the metadata did not vouch for.
-func (s *Store) loadHeld(m meta, rebuild bool) (held, bool, error) {
-	h := held{tails: map[schema.Tier][]entry{}, tailKeys: map[digest]bool{}, dirty: map[schema.Tier]bool{}, read: map[schema.Tier]os.FileInfo{}}
-	clean := true
-	if k, ok := s.loadKeys(m); ok && !rebuild {
-		h.keys = k
-	} else {
-		k, ok := s.scanBase()
-		h.keys, h.scanned = k, true
-		clean = ok
+func (t *heldTail) stream() stream {
+	in := t.turns(t.torn)
+	if len(t.repeats) == 0 {
+		return in
 	}
+	return without{in, func(e *entry, frame []byte) bool { return t.repeats[heldDigest(e, frame)] }}
+}
+
+// heldDigest is what an archived turn is recognised by: its record when it has
+// a uuid, its exact frame when it does not.
+func heldDigest(e *entry, frame []byte) digest {
+	if e.UUID != "" {
+		return recordDigest(e)
+	}
+	return digestBytes(frame)
+}
+
+func (h *held) holdsRecord(d digest) (bool, error) {
+	if h.inTails[d] {
+		return true, nil
+	}
+	return h.base.holds(recordKeys, d)
+}
+
+func (h *held) holdsFrame(d digest) (bool, error) {
+	if h.inTails[d] {
+		return true, nil
+	}
+	return h.base.holds(frameKeys, d)
+}
+
+func (h *held) close() {
+	if h == nil {
+		return
+	}
+	for _, t := range h.tails {
+		t.close()
+	}
+	if k, ok := h.base.(*keyFile); ok {
+		k.close()
+	}
+}
+
+// loadHeld reads the tails and the key index. Every tail file is
+// read, whatever the metadata says: a tail only ever holds real turns, and the
+// ones the base already has are passed over by digest. A rebuild rescans the
+// base rather than trust an index the metadata did not vouch for.
+func (s *Store) loadHeld(m meta, rebuild bool) (*held, bool, error) {
+	h := &held{
+		tails: map[schema.Tier]*heldTail{}, inTails: map[digest]bool{}, newer: map[digest]bool{},
+		dirty: map[schema.Tier]bool{}, read: map[schema.Tier]os.FileInfo{},
+	}
+	clean := true
+	type key struct {
+		set keySet
+		d   digest
+	}
+	keys := map[schema.Tier][]key{}
+	var ask [keySets][]digest
 	for _, tier := range tierFiles {
 		fi, err := os.Stat(s.TailPath(tier))
 		if err != nil {
@@ -340,37 +538,87 @@ func (s *Store) loadHeld(m meta, rebuild bool) (held, bool, error) {
 		if fi.Size() != m.Tails[string(tier)].Bytes {
 			h.dirty[tier] = true
 		}
+		h.read[tier] = fi
 		// A tail that will not read is not an empty tail: treating it as one
 		// would fold without its turns and then delete it.
-		tail, ok, err := s.readTail(tier)
-		if err != nil {
-			return h, false, fperr.New(fperr.BadArchive, "cannot read the %s tail: %v", tier, err)
+		unread := func(err error) (*held, bool, error) {
+			h.close()
+			return nil, false, fperr.New(fperr.BadArchive, "cannot read the %s tail: %v", tier, err)
 		}
-		h.read[tier] = fi
-		clean = clean && ok
-		kept := tail[:0]
-		var frame []byte
-		for _, e := range tail {
-			if e.UUID != "" {
-				if h.keys.holdsRecord(recordDigest(e)) {
-					continue
-				}
-			} else {
-				frame = appendEntry(frame[:0], e)
-				if h.keys.holdsFrame(digestBytes(frame)) {
-					continue
+		fr, err := openFramed(s.TailPath(tier))
+		t := &heldTail{framed: fr, repeats: map[digest]bool{}}
+		h.tails[tier] = t
+		if err != nil && !errors.Is(err, errUnframed) {
+			return unread(err)
+		}
+		in, sound, err := t.salvage()
+		if err != nil {
+			return unread(err)
+		}
+		t.torn = !sound
+		clean = clean && sound
+		var e entry
+		for frame, ok := in.next(&e); ok; frame, ok = in.next(&e) {
+			d := heldDigest(&e, frame)
+			set := recordKeys
+			if e.UUID == "" {
+				set = frameKeys
+			}
+			keys[tier] = append(keys[tier], key{set, d})
+			ask[set] = append(ask[set], d)
+			if sd := digestString(e.Session); !h.newer[sd] {
+				h.newer[sd] = true
+				ask[sessionKeys] = append(ask[sessionKeys], sd)
+			}
+			h.span.widen(e.TS)
+		}
+		if err := in.fault(); err != nil {
+			return unread(err)
+		}
+	}
+
+	var found foundKeys
+	if !rebuild {
+		if kf, got, ok := s.openKeys(m, ask); ok {
+			h.base, found = kf, got
+		}
+	}
+	if h.base == nil {
+		k, torn, err := s.scanBase()
+		if err != nil {
+			h.close()
+			return nil, false, fperr.New(fperr.BadArchive, "cannot read the archive: %v", err)
+		}
+		for _, bad := range torn {
+			clean = clean && !bad
+		}
+		h.base, h.index, h.scanned, h.torn = &k, &k, true, torn
+		for set, ds := range ask {
+			found[set] = map[digest]bool{}
+			for _, d := range ds {
+				if ok, _ := k.holds(keySet(set), d); ok {
+					found[set][d] = true
 				}
 			}
-			kept = append(kept, e)
 		}
-		if len(kept) != len(tail) {
+	}
+	for tier, ks := range keys {
+		t := h.tails[tier]
+		for _, k := range ks {
+			if found[k.set][k.d] {
+				t.repeats[k.d] = true
+				continue
+			}
+			t.kept++
+			h.inTails[k.d] = true
+		}
+		if len(t.repeats) > 0 {
 			h.dirty[tier] = true
 		}
-		h.tails[tier] = kept
-		for _, e := range kept {
-			if e.UUID != "" {
-				h.tailKeys[recordDigest(e)] = true
-			}
+	}
+	for d := range h.newer {
+		if found[sessionKeys][d] {
+			delete(h.newer, d)
 		}
 	}
 	return h, clean, nil
@@ -410,27 +658,6 @@ func (s *Store) removeTail(tier schema.Tier, h *held) error {
 		return err
 	}
 	return nil
-}
-
-// dropHeldFrames removes the uuid-less turns the base already holds. Such a
-// turn has no dedup key, so a whole-file re-read archives it again, and in one
-// sorted file encodeTier would drop the copy as identical to its neighbour.
-func dropHeldFrames(tail []entry, k *keyIndex) []entry {
-	if len(k.frames) == 0 {
-		return tail
-	}
-	kept := tail[:0]
-	var frame []byte
-	for _, e := range tail {
-		if e.UUID == "" {
-			frame = appendEntry(frame[:0], e)
-			if k.holdsFrame(digestBytes(frame)) {
-				continue
-			}
-		}
-		kept = append(kept, e)
-	}
-	return kept
 }
 
 // archiveIntact is the corruption check the unchanged-corpus path can afford: a
@@ -563,8 +790,8 @@ func skew(now marksets) (time.Duration, string) {
 	return widest, file
 }
 
+// readResult is what reading one file established, apart from its turns.
 type readResult struct {
-	entries []entry
 	mark    int64
 	oldest  int64
 	records int
@@ -572,16 +799,53 @@ type readResult struct {
 	err     error
 }
 
-// readAll strips the files in parallel and returns their results in job order.
-// The corpus is 1.29 GB and stripping it is CPU-bound, so this is the lever that
-// keeps the cold pass inside its gate; the merge below is sequential, which is
-// what keeps the archive bytes a function of the corpus and not of scheduling.
-func (s *Store) readAll(jobs []job) []readResult {
-	out := make([]readResult, len(jobs))
-	eachIndex(len(jobs), s.parallelism(), func(i int) {
-		out[i] = s.read(jobs[i].src, jobs[i].from)
-	})
-	return out
+// arrival is a turn as its decoder gave it. first marks the first of a record's
+// turns. whole is the turn with nothing left out of it, set only when the decoder
+// left something out.
+type arrival struct {
+	entry
+	first bool
+	whole *entry
+}
+
+// readAll strips the files in parallel and hands their turns to fold in job
+// order, a batch at a time. The corpus is 1.29 GB and stripping it is CPU-bound,
+// so this is the lever that keeps the cold pass inside its gate; fold runs on
+// this goroutine alone, which is what keeps the archive bytes a function of the
+// corpus and not of scheduling.
+func (s *Store) readAll(jobs []job, fold func(i int, b batch) error) error {
+	if len(jobs) == 0 {
+		return nil
+	}
+	pipe := newInflight(len(jobs), inflightBytes)
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(s.parallelism(), len(jobs)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// Taken in order, so the file fold is waiting for is always one some
+			// reader has already started.
+			for i := int(next.Add(1)) - 1; i < len(jobs); i = int(next.Add(1)) - 1 {
+				if !s.read(jobs[i].src, jobs[i].from, func(b batch) bool { return pipe.push(i, b) }) {
+					return
+				}
+			}
+		}()
+	}
+	defer wg.Wait()
+	defer pipe.stop()
+	for i := range jobs {
+		for last := false; !last; {
+			b := pipe.pop(i)
+			if err := fold(i, b); err != nil {
+				return err
+			}
+			last = b.done != nil
+			pipe.release(b)
+		}
+	}
+	return nil
 }
 
 // parallelism is how many goroutines a whole-corpus pass gets.
@@ -632,33 +896,36 @@ func eachIndex(n, workers int, fn func(i int)) {
 	wg.Wait()
 }
 
-// read decodes one file from offset. The returned mark is where the next run
-// resumes: it stops short of a trailing malformed line, because a transcript
-// being appended to ends mid-record and advancing past that line would skip the
-// record for good once it is complete.
+// read decodes one file from offset and pushes its turns on in batches, each of
+// whole records. The mark in the last one is where the next run resumes: it
+// stops short of a trailing malformed line, because a transcript being appended
+// to ends mid-record and advancing past that line would skip the record for good
+// once it is complete. It reports false once push has.
 //
 // The decoder is built per file and never shared: a provider whose records
 // only make sense in sequence needs somewhere to hold that state, and the
 // files around this one are being read on other goroutines.
-func (s *Store) read(src source, from int64) readResult {
+func (s *Store) read(src source, from int64, push func(batch) bool) bool {
 	if s.onStatted != nil {
 		s.onStatted(src.path)
 	}
-	res := readResult{mark: from}
+	res := &readResult{mark: from}
 	dec := s.provider.Decoder(src.rel)
-	if from > 0 && s.provider.NeedsHead() {
-		if err := primeHead(dec, src.path); err != nil {
+	back, _ := dec.(lookback)
+	if from > 0 {
+		if err := s.prime(dec, back, src.path, from); err != nil {
 			res.err = err
-			return res
+			return push(batch{done: res})
 		}
 	}
 	r, err := jsonl.OpenAt(src.path, from)
 	if err != nil {
 		res.err = err
-		return res
+		return push(batch{done: res})
 	}
 	defer func() { _ = r.Close() }()
 
+	var out batch
 	trailingBad := int64(-1)
 	for r.Next() {
 		line := r.Line()
@@ -677,9 +944,24 @@ func (s *Store) read(src source, from int64) readResult {
 		if !keep {
 			continue
 		}
+		var whole []schema.Turn
+		if back != nil {
+			whole = back.Whole()
+		}
 		for i, t := range turns {
 			t.Origin = s.agent
-			res.entries = append(res.entries, entry{Turn: t, Seq: i})
+			a := arrival{entry: entry{Turn: t, Seq: i}, first: i == 0}
+			out.bytes += len(t.Text) + entryOverhead
+			if w := turnOf(whole, t.Tier); w != nil {
+				// The place it has in the record as written: two records alike but
+				// for what was left out of them are still two.
+				a.Seq = w.Seq
+				if w.Text != t.Text {
+					a.whole = w
+					out.bytes += len(w.Text) + entryOverhead
+				}
+			}
+			out.arrivals = append(out.arrivals, a)
 			if t.TS == "" {
 				continue
 			}
@@ -689,12 +971,72 @@ func (s *Store) read(src source, from int64) readResult {
 				}
 			}
 		}
+		if out.bytes >= batchBytes {
+			if !push(out) {
+				return false
+			}
+			out = batch{}
+		}
 	}
 	if trailingBad >= 0 {
 		res.mark = trailingBad
 	}
 	res.err = r.Err()
-	return res
+	out.done = res
+	return push(out)
+}
+
+// lookback is a Decoder whose answer for one record depends on the records just
+// before it. Lookback is how far back in the file, in bytes, that reaches: fixed,
+// so that a file read in one go and the same file read as it grew decode alike.
+type lookback interface {
+	Lookback() int64
+
+	// Remember takes note of an earlier record without decoding it.
+	Remember(rec jsonl.Record)
+
+	// Whole is the last record's turns with nothing left out of them, nil when
+	// nothing was.
+	Whole() []schema.Turn
+}
+
+// turnOf is a record's turn for one tier, nil when it has none.
+func turnOf(turns []schema.Turn, tier schema.Tier) *entry {
+	for i, t := range turns {
+		if t.Tier == tier {
+			return &entry{Turn: t, Seq: i}
+		}
+	}
+	return nil
+}
+
+// prime readies a decoder to start part-way through a file.
+func (s *Store) prime(dec Decoder, back lookback, path string, from int64) error {
+	if s.provider.NeedsHead() {
+		if err := primeHead(dec, path); err != nil {
+			return err
+		}
+	}
+	if back == nil {
+		return nil
+	}
+	start := max(from-back.Lookback(), 0)
+	// One byte early, so that a start on a line boundary is told from one inside
+	// a line, whose remainder is not a record.
+	r, err := jsonl.OpenAt(path, max(start-1, 0))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = r.Close() }()
+	for r.Next() && r.Line().Offset < from {
+		if r.Line().Offset < start {
+			continue
+		}
+		if rec, ok := r.Record(); ok {
+			back.Remember(rec)
+		}
+	}
+	return r.Err()
 }
 
 // primeHead hands a resumed decoder the file's first record. A provider that
@@ -720,121 +1062,56 @@ func primeHead(dec Decoder, path string) error {
 	return r.Err()
 }
 
-// dedupKey identifies one record inside one session. Session is part of the key
-// because a fork keeps the record uuid and writes a new sessionId: 3,402 uuids
-// carry more than one session over the real store, and keying on uuid alone
-// deletes those turns from every session but the first one walked, which is the
-// silent false negative the dedup rule exists to avoid causing.
-func dedupKey(e entry) string { return e.Session + "\x00" + e.UUID }
-
-// merge folds one file's turns into the archive, dropping any record already
-// held for that session: 9,473 uuids appear in more than one file because
-// resumed sessions carry prior records forward. A record's turns are contiguous
-// and numbered from zero, so Seq == 0 is where one record's turns begin, and a
-// second sighting inside one run skips the record whole — otherwise a record
-// yielding a conversation turn and an invocation turn would lose the second.
-// archived is asked per turn, because each tier file is replaced by its own
-// rename and a crash between two can leave a record in one file only.
-// seen is the records met in this run, which is what makes the collapsed count
-// mean the same thing on a cold build and on a forced re-read: meeting an
-// already-archived record again is the same copy, not another one.
-func merge(dst, src []entry, seen map[string]bool, archived func(e entry) bool, touched map[schema.Tier]bool) (out []entry, added, collapsed int) {
-	skip := false
-	for _, e := range src {
-		if e.Seq == 0 {
-			skip = false
-			if e.UUID != "" {
-				key := dedupKey(e)
-				if seen[key] {
-					collapsed++
-					skip = true
-				}
-				seen[key] = true
-			}
-		}
-		if skip || (e.UUID != "" && archived(e)) {
-			continue
-		}
-		dst = append(dst, e)
-		touched[fileFor(e.Tier)] = true
-		added++
-	}
-	return dst, added, collapsed
-}
-
-// repo memoizes the injected resolver, which shells out to git. 144 distinct cwd
-// values carry ~266,000 records between them.
-func (s *Store) repo(cwd string, cache map[string]string) string {
-	if v, ok := cache[cwd]; ok {
-		return v
-	}
-	v := s.resolve(cwd)
-	cache[cwd] = v
-	return v
-}
-
 // commit writes and reports. The write order is load-bearing: turns, then key
 // index, then metadata, then cursor. A crash before the cursor lands leaves marks
 // that under-report what was read, so the next run re-reads and dedup absorbs
 // it; a cursor written first would claim turns the archive does not hold. A
 // folded tail is removed last, and until then a reader sees its turns twice and
-// mergeTail drops the copy.
-func (s *Store) commit(res Result, cov Coverage, prev meta, h *held, entries []entry, now marksets, rewrite bool, touched map[schema.Tier]bool) (Result, error) {
+// drops the copy.
+func (s *Store) commit(res Result, cov Coverage, prev meta, in *intakeOf, now marksets, rewrite bool) (Result, error) {
+	h := in.held
 	next := prev
 	next.Version = formatVersion
 	var folded []schema.Tier
 	if rewrite {
-		tails := map[schema.Tier][]entry{}
-		for _, tier := range tierFiles {
-			tails[tier] = h.tails[tier]
-		}
-		for _, e := range entries {
-			file := fileFor(e.Tier)
-			tails[file] = append(tails[file], e)
-		}
-		for _, tier := range tierFiles {
-			if touched[tier] || h.dirty[tier] {
-				slices.SortFunc(tails[tier], compare)
-				tails[tier] = dropHeldFrames(tails[tier], &h.keys)
-			}
-		}
+		in.fresh.settle()
 
-		from, to := unstamp(prev.ContentFrom), unstamp(prev.ContentTo)
+		span := contentSpan{from: unstamp(prev.ContentFrom), to: unstamp(prev.ContentTo)}
 		if res.Rebuilt {
-			from, to = h.keys.from, h.keys.to
-			for _, tier := range tierFiles {
-				from, to = widenContent(from, to, tails[tier])
-			}
-		} else {
-			from, to = widenContent(from, to, entries)
+			span = h.index.span
+			span.join(h.span)
 		}
-		cov.ContentFrom, cov.ContentTo = from, to
+		span.join(in.span)
+		cov.ContentFrom, cov.ContentTo = span.from, span.to
 
 		var baseBytes int64
 		for _, tier := range tierFiles {
 			baseBytes += prev.Tiers[string(tier)].Bytes
 		}
 		fold := res.Rebuilt || baseBytes < compactFloor
-		blobs := map[schema.Tier][]byte{}
-		kept := map[schema.Tier]int{}
+		plans := map[schema.Tier]*layout{}
 		if !fold {
 			var tailBytes int64
 			for _, tier := range tierFiles {
-				if touched[tier] || h.dirty[tier] {
-					blobs[tier], kept[tier] = encodeTier(tails[tier])
-					tailBytes += int64(len(blobs[tier]))
-				} else {
+				if !in.touched[tier] && !h.dirty[tier] {
 					tailBytes += prev.Tails[string(tier)].Bytes
+					continue
 				}
+				l, err := measure(in.later(tier), nil)
+				if err != nil {
+					return res, fperr.New(fperr.BadArchive, "cannot read the %s tail: %v", tier, err)
+				}
+				plans[tier] = l
+				tailBytes += l.size()
 			}
 			fold = tailBytes > tailCeiling
 		}
 
 		var err error
 		if fold {
-			folded, err = s.fold(&next, prev, h, tails, res.Rebuilt)
+			folded, err = s.fold(&next, prev, in, res.Rebuilt)
 		} else {
-			err = s.writeTails(&next, prev, h, tails, blobs, kept)
+			err = s.writeTails(&next, prev, in, plans)
 		}
 		if err != nil {
 			return res, err
@@ -844,7 +1121,9 @@ func (s *Store) commit(res Result, cov Coverage, prev meta, h *held, entries []e
 		for _, tier := range tierFiles {
 			next.Turns += next.Tiers[string(tier)].Turns + next.Tails[string(tier)].Turns
 		}
-		next.Sessions = sessionCount(&h.keys, tails)
+		if next.Sessions, err = in.sessionCount(fold); err != nil {
+			return res, err
+		}
 		next.ContentFrom = stamp(cov.ContentFrom)
 		next.ContentTo = stamp(cov.ContentTo)
 		res.Wrote = true
@@ -884,34 +1163,71 @@ func (s *Store) commit(res Result, cov Coverage, prev meta, h *held, entries []e
 	return res, nil
 }
 
+// later is what one tier gained since its last fold: its tail, then this
+// update's new turns.
+func (in *intakeOf) later(tier schema.Tier) []stream {
+	var out []stream
+	if t := in.held.tails[tier]; t != nil {
+		out = append(out, t.stream())
+	}
+	return append(out, in.fresh.streams(tier)...)
+}
+
+func (in *intakeOf) nothingLater(tier schema.Tier) bool {
+	t := in.held.tails[tier]
+	return (t == nil || t.kept == 0) && in.fresh.empty(tier)
+}
+
+// sessionCount is how many sessions the archive now holds.
+func (in *intakeOf) sessionCount(folded bool) (int, error) {
+	if folded {
+		return in.held.index.count(sessionKeys), nil
+	}
+	n := in.held.base.count(sessionKeys) + len(in.held.newer)
+	for d := range in.sessions {
+		if in.held.newer[d] {
+			continue
+		}
+		got, err := in.held.base.holds(sessionKeys, d)
+		if err != nil {
+			return 0, err
+		}
+		if !got {
+			n++
+		}
+	}
+	return n, nil
+}
+
 // writeTails writes the tail of every tier that changed and leaves the base
 // files and the key index as they are, except for an index a scan had to
 // rebuild, which is written so the next update need not scan again.
-func (s *Store) writeTails(next *meta, prev meta, h *held, tails map[schema.Tier][]entry, blobs map[schema.Tier][]byte, kept map[schema.Tier]int) error {
+func (s *Store) writeTails(next *meta, prev meta, in *intakeOf, plans map[schema.Tier]*layout) error {
 	next.Tails = map[string]tierState{}
 	for _, tier := range tierFiles {
-		blob, changed := blobs[tier]
+		l, changed := plans[tier]
 		switch {
 		case !changed:
 			if st, ok := prev.Tails[string(tier)]; ok && st.Bytes > 0 {
 				next.Tails[string(tier)] = st
 			}
-		case kept[tier] == 0:
-			if err := s.removeTail(tier, h); err != nil {
+		case l.kept == 0:
+			if err := s.removeTail(tier, in.held); err != nil {
 				return fperr.New(fperr.AtomicWriteFailed, "cannot remove the empty %s tail: %v", tier, err)
 			}
 		default:
-			if err := atomicfile.Write(s.TailPath(tier), blob); err != nil {
+			st, err := l.write(s.TailPath(tier), in.later(tier), func() { in.held.closeTail(tier) })
+			if err != nil {
 				return fperr.New(fperr.AtomicWriteFailed, "cannot write the %s tail: %v", tier, err)
 			}
-			next.Tails[string(tier)] = tierState{Checksum: checksum(blob), Bytes: int64(len(blob)), Turns: kept[tier]}
+			next.Tails[string(tier)] = st
 		}
 	}
 	if len(next.Tails) == 0 {
 		next.Tails = nil
 	}
-	if h.scanned {
-		st, err := s.writeKeys(&h.keys)
+	if in.held.scanned {
+		st, err := s.writeKeys(in.held.index)
 		if err != nil {
 			return err
 		}
@@ -920,14 +1236,31 @@ func (s *Store) writeTails(next *meta, prev meta, h *held, tails map[schema.Tier
 	return nil
 }
 
+func (h *held) closeTail(tier schema.Tier) {
+	if t := h.tails[tier]; t != nil {
+		t.close()
+	}
+}
+
 // fold merges each tail into its base file and extends the key index over what
 // was folded. A rebuild folds every tier, re-framing whatever of the base still
 // reads, which is what brings a truncated tier back level with its metadata.
-func (s *Store) fold(next *meta, prev meta, h *held, tails map[schema.Tier][]entry, all bool) ([]schema.Tier, error) {
+//
+// Every stream is read twice, once to place the blocks and once to write behind
+// them, so a fold of any size costs a block per stream and not the archive.
+func (s *Store) fold(next *meta, prev meta, in *intakeOf, all bool) ([]schema.Tier, error) {
+	h := in.held
+	if h.index == nil {
+		k, err := h.base.(*keyFile).load()
+		if err != nil {
+			return nil, err
+		}
+		h.index = &k
+	}
 	next.Tiers = map[string]tierState{}
 	var folded []schema.Tier
 	for _, tier := range tierFiles {
-		if !all && len(tails[tier]) == 0 {
+		if !all && in.nothingLater(tier) {
 			if st, ok := prev.Tiers[string(tier)]; ok {
 				if fi, err := os.Stat(s.TierPath(tier)); err == nil && fi.Size() == st.Bytes {
 					next.Tiers[string(tier)] = st
@@ -935,20 +1268,15 @@ func (s *Store) fold(next *meta, prev meta, h *held, tails map[schema.Tier][]ent
 				}
 			}
 		}
-		st, err := s.compactTier(tier, tails[tier])
+		st, err := s.foldTier(tier, in, all)
 		if err != nil {
 			return nil, err
 		}
 		next.Tiers[string(tier)] = st
 		folded = append(folded, tier)
-		var frame []byte
-		for _, e := range tails[tier] {
-			frame = appendEntry(frame[:0], e)
-			h.keys.add(e, frame)
-		}
 	}
-	h.keys.settle()
-	st, err := s.writeKeys(&h.keys)
+	h.index.settle()
+	st, err := s.writeKeys(h.index)
 	if err != nil {
 		return nil, err
 	}
@@ -962,38 +1290,37 @@ func (s *Store) fold(next *meta, prev meta, h *held, tails map[schema.Tier][]ent
 	return folded, nil
 }
 
-// sessionCount is how many sessions the base and the tails hold between them.
-func sessionCount(k *keyIndex, tails map[schema.Tier][]entry) int {
-	n := len(k.sessions)
-	extra := map[string]bool{}
-	for _, tier := range tierFiles {
-		for _, e := range tails[tier] {
-			if !extra[e.Session] && !k.holdsSession(digestString(e.Session)) {
-				extra[e.Session] = true
-				n++
-			}
+func (s *Store) foldTier(tier schema.Tier, in *intakeOf, rebuild bool) (tierState, error) {
+	unread := func(err error) (tierState, error) {
+		if errors.Is(err, errUnframed) {
+			return tierState{}, s.unclean(tier)
 		}
+		return tierState{}, fperr.New(fperr.BadArchive, "cannot read the %s tier: %v", tier, err)
 	}
-	return n
-}
-
-func widenContent(from, to time.Time, entries []entry) (time.Time, time.Time) {
-	for _, e := range entries {
-		if e.TS == "" {
-			continue
-		}
-		t, err := time.Parse(time.RFC3339, e.TS)
-		if err != nil {
-			continue
-		}
-		if from.IsZero() || t.Before(from) {
-			from = t
-		}
-		if t.After(to) {
-			to = t
-		}
+	base, err := openFramed(s.TierPath(tier))
+	defer base.close()
+	if err != nil && !(rebuild && errors.Is(err, errUnframed)) {
+		return unread(err)
 	}
-	return from, to
+	streams := func() []stream {
+		return append([]stream{base.turns(in.held.torn[tier])}, in.later(tier)...)
+	}
+	l, err := measure(streams(), func(e *entry, frame []byte, from int) {
+		if from > 0 {
+			in.held.index.add(e, frame)
+		}
+	})
+	if err != nil {
+		return unread(err)
+	}
+	st, err := l.write(s.TierPath(tier), streams(), func() {
+		base.close()
+		in.held.closeTail(tier)
+	})
+	if err != nil {
+		return tierState{}, fperr.New(fperr.AtomicWriteFailed, "cannot write the %s tier: %v", tier, err)
+	}
+	return st, nil
 }
 
 func sameMeta(a, b meta) bool {

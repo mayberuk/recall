@@ -5,194 +5,194 @@
     {
       "name": "BenchmarkArchive/medium/cold",
       "size": "medium",
-      "allocs_per_op": 634047,
-      "bytes_per_op": 483386925
+      "allocs_per_op": 676859,
+      "bytes_per_op": 127674612
     },
     {
       "name": "BenchmarkArchive/medium/warm",
       "size": "medium",
-      "allocs_per_op": 889,
-      "bytes_per_op": 168036
+      "allocs_per_op": 934,
+      "bytes_per_op": 389302
     },
     {
       "name": "BenchmarkArchive/small/cold",
       "size": "small",
-      "allocs_per_op": 64390,
-      "bytes_per_op": 58330296
+      "allocs_per_op": 69028,
+      "bytes_per_op": 17396214
     },
     {
       "name": "BenchmarkArchive/small/warm",
       "size": "small",
-      "allocs_per_op": 436,
-      "bytes_per_op": 65475
+      "allocs_per_op": 486,
+      "bytes_per_op": 272334
     },
     {
       "name": "BenchmarkLoad/medium/all-tiers",
       "size": "medium",
-      "allocs_per_op": 95,
-      "bytes_per_op": 50743830
+      "allocs_per_op": 65,
+      "bytes_per_op": 738768
     },
     {
       "name": "BenchmarkLoad/medium/conversation",
       "size": "medium",
-      "allocs_per_op": 30,
-      "bytes_per_op": 8563542
+      "allocs_per_op": 38,
+      "bytes_per_op": 476368
     },
     {
       "name": "BenchmarkLoad/small/all-tiers",
       "size": "small",
-      "allocs_per_op": 57,
-      "bytes_per_op": 5107760
+      "allocs_per_op": 65,
+      "bytes_per_op": 710112
     },
     {
       "name": "BenchmarkLoad/small/conversation",
       "size": "small",
-      "allocs_per_op": 19,
-      "bytes_per_op": 861171
+      "allocs_per_op": 38,
+      "bytes_per_op": 472448
     },
     {
-      "name": "BenchmarkRank/medium/collapse",
+      "name": "BenchmarkRank/medium/pack",
       "size": "medium",
-      "allocs_per_op": 66,
-      "bytes_per_op": 6776064
+      "allocs_per_op": 4973,
+      "bytes_per_op": 3169120
     },
     {
       "name": "BenchmarkRank/medium/score",
       "size": "medium",
-      "allocs_per_op": 1813,
-      "bytes_per_op": 23167416
+      "allocs_per_op": 180,
+      "bytes_per_op": 283072
     },
     {
-      "name": "BenchmarkRank/small/collapse",
+      "name": "BenchmarkRank/small/pack",
       "size": "small",
-      "allocs_per_op": 10,
-      "bytes_per_op": 745633
+      "allocs_per_op": 618,
+      "bytes_per_op": 266136
     },
     {
       "name": "BenchmarkRank/small/score",
       "size": "small",
-      "allocs_per_op": 460,
-      "bytes_per_op": 2280952
+      "allocs_per_op": 98,
+      "bytes_per_op": 36824
     },
     {
       "name": "BenchmarkSearch/medium/conjunction",
       "size": "medium",
-      "allocs_per_op": 526,
-      "bytes_per_op": 28401481
+      "allocs_per_op": 417,
+      "bytes_per_op": 4842576
     },
     {
       "name": "BenchmarkSearch/medium/miss",
       "size": "medium",
-      "allocs_per_op": 378,
-      "bytes_per_op": 114341
+      "allocs_per_op": 244,
+      "bytes_per_op": 86504
     },
     {
       "name": "BenchmarkSearch/medium/phrase",
       "size": "medium",
-      "allocs_per_op": 345,
-      "bytes_per_op": 210962
+      "allocs_per_op": 297,
+      "bytes_per_op": 111504
     },
     {
       "name": "BenchmarkSearch/medium/relaxed",
       "size": "medium",
-      "allocs_per_op": 273,
-      "bytes_per_op": 47006
+      "allocs_per_op": 240,
+      "bytes_per_op": 79392
     },
     {
       "name": "BenchmarkSearch/medium/single-common-term",
       "size": "medium",
-      "allocs_per_op": 476,
-      "bytes_per_op": 13386250
+      "allocs_per_op": 394,
+      "bytes_per_op": 2949744
     },
     {
       "name": "BenchmarkSearch/medium/single-term",
       "size": "medium",
-      "allocs_per_op": 261,
-      "bytes_per_op": 46101
+      "allocs_per_op": 227,
+      "bytes_per_op": 78736
     },
     {
       "name": "BenchmarkSearch/medium/single-term-all-tiers",
       "size": "medium",
-      "allocs_per_op": 274,
-      "bytes_per_op": 75665
+      "allocs_per_op": 229,
+      "bytes_per_op": 81504
     },
     {
       "name": "BenchmarkSearch/small/conjunction",
       "size": "small",
-      "allocs_per_op": 67,
-      "bytes_per_op": 1422306
+      "allocs_per_op": 139,
+      "bytes_per_op": 520880
     },
     {
       "name": "BenchmarkSearch/small/miss",
       "size": "small",
-      "allocs_per_op": 55,
-      "bytes_per_op": 9312
+      "allocs_per_op": 125,
+      "bytes_per_op": 80344
     },
     {
       "name": "BenchmarkSearch/small/phrase",
       "size": "small",
-      "allocs_per_op": 48,
-      "bytes_per_op": 16200
+      "allocs_per_op": 118,
+      "bytes_per_op": 77168
     },
     {
       "name": "BenchmarkSearch/small/relaxed",
       "size": "small",
-      "allocs_per_op": 53,
-      "bytes_per_op": 4976
+      "allocs_per_op": 119,
+      "bytes_per_op": 73280
     },
     {
       "name": "BenchmarkSearch/small/single-common-term",
       "size": "small",
-      "allocs_per_op": 56,
-      "bytes_per_op": 610530
+      "allocs_per_op": 129,
+      "bytes_per_op": 372944
     },
     {
       "name": "BenchmarkSearch/small/single-term",
       "size": "small",
-      "allocs_per_op": 43,
-      "bytes_per_op": 4296
+      "allocs_per_op": 108,
+      "bytes_per_op": 72784
     },
     {
       "name": "BenchmarkSearch/small/single-term-all-tiers",
       "size": "small",
-      "allocs_per_op": 44,
-      "bytes_per_op": 7016
+      "allocs_per_op": 110,
+      "bytes_per_op": 75552
     },
     {
       "name": "BenchmarkStrip/medium/cold",
       "size": "medium",
-      "allocs_per_op": 424801,
-      "bytes_per_op": 125039803
+      "allocs_per_op": 424745,
+      "bytes_per_op": 67738584
     },
     {
       "name": "BenchmarkStrip/medium/incremental",
       "size": "medium",
-      "allocs_per_op": 4227,
-      "bytes_per_op": 59355811
+      "allocs_per_op": 4113,
+      "bytes_per_op": 644696
     },
     {
       "name": "BenchmarkStrip/small/cold",
       "size": "small",
-      "allocs_per_op": 42560,
-      "bytes_per_op": 24455414
+      "allocs_per_op": 42531,
+      "bytes_per_op": 6723742
     },
     {
       "name": "BenchmarkStrip/small/incremental",
       "size": "small",
-      "allocs_per_op": 296,
-      "bytes_per_op": 17881072
+      "allocs_per_op": 261,
+      "bytes_per_op": 54507
     },
     {
       "name": "BenchmarkStripRecord/medium",
       "size": "medium",
       "allocs_per_op": 18,
-      "bytes_per_op": 2832
+      "bytes_per_op": 2880
     },
     {
       "name": "BenchmarkStripRecord/small",
       "size": "small",
       "allocs_per_op": 18,
-      "bytes_per_op": 2832
+      "bytes_per_op": 2864
     }
   ]
 }

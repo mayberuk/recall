@@ -199,15 +199,20 @@ func queryOf(words []string, verb string) (string, error) {
 type corpus struct {
 	group *archive.Group
 
-	// turns is what the search reads. A repo-scoped load holds only the turns
-	// that can be in scope; all decodes the rest, and loadErr keeps its failure.
-	turns   []schema.Turn
-	all     func() ([]schema.Turn, error)
-	loadErr error
+	// view holds the tiers' files open until close, so that every pass, and every
+	// turn read back to be printed, sees one state of the archive.
+	view turnReader
 
-	// scope is the repo scope the load was narrowed to. The search reuses it
-	// rather than resolving the cwd again: a remote changed in between would
-	// filter for a repo whose blocks were never read.
+	// src is what the search reads: the turns that can be in scope. wide is
+	// every turn, for the probes that look past it, and is nil when src already
+	// is. Neither holds turns: each pass reads them again.
+	src  scan.Source
+	wide func() (scan.Source, error)
+
+	// scope is the repo scope the load was narrowed to, nil for a command that
+	// does not search. The search reuses it rather than resolving the cwd again: a
+	// remote changed in between would filter for a repo whose blocks were never
+	// read.
 	scope *render.Scope
 
 	tiers     []schema.Tier
@@ -272,9 +277,9 @@ type elsewhereHit struct {
 }
 
 // openCorpus resolves which agent's transcripts this run reads, opens a store
-// for each and loads only the tiers about to be searched — the conversation
+// for each and in it only the tiers about to be searched — the conversation
 // tier alone is 51 MB of the archive's 261 MB, and reading the rest is the
-// whole difference between a 14 ms query and a 2.3 s one.
+// whole difference between a 14 ms query and a 2.3 s one. The caller closes it.
 //
 // The group derives each store from the selection, so nothing here names a
 // session root or hands over a decoder: either would pin the read to
@@ -324,63 +329,49 @@ func openCorpus(noUpdate bool, tiers []schema.Tier, sc *render.Scope) (*corpus, 
 		c.coverage, c.refreshed = res.Coverage, true
 		c.refreshedAgo = "just now"
 	}
-	var turns []schema.Turn
+	view, err := group.Open(tiers...)
+	if err != nil {
+		return nil, err
+	}
+	c.view = view
 	var keep func(string) bool
 	if sc != nil {
 		keep = repoMatcher(*sc)
 	}
-	if keep != nil {
-		turns, c.all, err = group.TurnsWhere(keep, tiers...)
-	} else {
-		turns, err = group.Turns(tiers...)
-	}
+	src, err := view.Blocks(keep)
 	if err != nil {
+		c.close()
 		return nil, err
 	}
-	c.turns = turns
-	// A scoped load reads whole any tier whose summary names a tier this build
-	// does not know, so the turns loaded still show every unknown tier.
-	c.unknown = unknownTiers(turns)
+	c.src = src
+	if keep != nil {
+		c.wide = func() (scan.Source, error) { return view.Blocks(nil) }
+	}
 	return c, nil
 }
 
-// everyTurn is every loaded turn whatever the scope, for the probes that look
-// past it. A failure to decode the rest is kept for the verb to return, and the
-// probe then sees no turns.
-func (c *corpus) everyTurn() []schema.Turn {
-	if c.all == nil {
-		return c.turns
-	}
-	turns, err := c.all()
-	if err != nil {
-		c.loadErr = err
-		return nil
-	}
-	return turns
+// turnReader is the open archive a corpus reads its printed turns back from.
+type turnReader interface {
+	Turn(at int64, textLen int) (schema.Turn, error)
+
+	// Unknown names the tiers met so far that this build does not recognise.
+	// internal/archive files such a turn in the conversation file, so every
+	// search reads it — but internal/scan matches only the three it knows, so it
+	// is read and not searched. That gap is exactly the shape of a silent false
+	// negative, so the coverage line says so.
+	Unknown() []string
+	Close() error
 }
 
-// unknownTiers names the tiers in the loaded turns that this build does not
-// recognise, sorted. internal/archive files an unrecognised tier in the
-// conversation file, so every search loads it — but internal/scan matches only
-// the three it knows, so those turns are read and not searched. That gap is
-// exactly the shape of a silent false negative, so the coverage line says so.
-func unknownTiers(turns []schema.Turn) []string {
-	var seen map[schema.Tier]bool
-	for i := range turns {
-		if knownTier(turns[i].Tier) {
-			continue
-		}
-		if seen == nil {
-			seen = map[schema.Tier]bool{}
-		}
-		seen[turns[i].Tier] = true
+// close lets go of the archive's files. The turns already read stay valid.
+func (c *corpus) close() { _ = c.view.Close() }
+
+// everything is every turn whatever the scope.
+func (c *corpus) everything() (scan.Source, error) {
+	if c.wide == nil {
+		return c.src, nil
 	}
-	out := make([]string, 0, len(seen))
-	for t := range seen {
-		out = append(out, string(t))
-	}
-	sort.Strings(out)
-	return out
+	return c.wide()
 }
 
 func knownTier(t schema.Tier) bool {
@@ -414,26 +405,10 @@ func scopeOf(f *searchFlags) render.Scope {
 	return sc
 }
 
-// inScope keeps the turns of one repo. The match is a substring fallback so a
-// caller can pass `--repo api-server` rather than the whole normalized
-// remote, which is what the identity actually is.
-func inScope(turns []schema.Turn, sc render.Scope) []schema.Turn {
-	keep := repoMatcher(sc)
-	if keep == nil {
-		return turns
-	}
-	out := make([]schema.Turn, 0, len(turns))
-	for _, t := range turns {
-		if keep(t.Repo) {
-			out = append(out, t)
-		}
-	}
-	return out
-}
-
-// repoMatcher is inScope's test for one turn's repo, or nil for a search with
-// no repo scope. The archive skips blocks by the same test, so the two cannot
-// disagree about which turns are in scope.
+// repoMatcher is the scope's test for one turn's repo, or nil for a search with
+// no repo scope. The match is a substring fallback so a caller can pass `--repo
+// api-server` rather than the whole normalized remote, which is what the
+// identity actually is.
 func repoMatcher(sc render.Scope) func(string) bool {
 	if sc.All || sc.Repo == "" {
 		return nil
@@ -451,9 +426,7 @@ type searched struct {
 	ranked rank.Result
 	scope  render.Scope
 
-	// skipped is what the default exclusions removed from this search alone.
-	// The wider probe and the terms-nearby survey run the same predicate again,
-	// so a live counter reports the same turns two and three times over.
+	// skipped is what the default exclusions removed from this search.
 	skipped drops
 
 	// notes are the coverage lines this search alone can state — chiefly that
@@ -469,102 +442,87 @@ type searched struct {
 // is coming behind it, because it is where a misspelling's own-repo answer
 // comes from — skipping it would report an answer the caller's own repo
 // holds as merely "found elsewhere".
-func (c *corpus) search(q string, f *searchFlags, mode rank.Mode) searched {
-	sc := c.scopeFor(f)
-	res := scan.Search(inScope(c.turns, sc), scan.Query{
+func (c *corpus) search(q string, f *searchFlags, mode rank.Mode) (searched, error) {
+	res, hits, err := scan.SearchSource(c.src, scan.Query{
 		Text:       q,
 		Tiers:      c.tiers,
 		Exact:      f.Exact,
 		AllTerms:   f.AllTerms,
 		Not:        f.Not,
 		Keep:       f.filter.keep(),
+		Again:      f.filter.again(),
 		CountWords: f.Words,
-		PerTurn:    true,
 	})
+	if err != nil {
+		return searched{}, err
+	}
 	c.record(res)
-	hits := res.Hits
+	c.unknown = c.view.Unknown()
 	if f.Sort == "recent" {
 		mode = rank.Recent
 	}
 	out := searched{
 		scan:    res,
 		ranked:  rank.Rank(hits, res.TurnsBySession, mode),
-		scope:   sc,
+		scope:   *c.scope,
 		skipped: f.filter.snapshot(),
 	}
-	out.notes = c.betterElsewhere(q, f, out)
-	return out
-}
-
-// scopeFor is the scope the corpus was loaded for, or f's when it was loaded
-// unscoped.
-func (c *corpus) scopeFor(f *searchFlags) render.Scope {
-	if c.scope != nil {
-		return *c.scope
-	}
-	return scopeOf(f)
+	out.notes, err = c.betterElsewhere(q, f, out)
+	return out, err
 }
 
 // elsewhere probes the whole machine after a repo-scoped miss. Reporting a bare
 // zero when the answer sits in another checkout is the failure this tool exists
 // to invert, and it is acceptance case a5.
-func (c *corpus) elsewhere(q string, f *searchFlags, sc render.Scope) ([]render.Elsewhere, []render.Term) {
+func (c *corpus) elsewhere(q string, f *searchFlags, sc render.Scope) ([]render.Elsewhere, []render.Term, error) {
 	if sc.All || sc.Repo == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if hit, ok := c.elsewhereCache[q]; ok {
-		return hit.repos, hit.terms
+		return hit.repos, hit.terms, nil
 	}
-	repos, terms := c.elsewhereUncached(q, f, sc)
+	repos, terms, err := c.elsewhereUncached(q, f, sc)
+	if err != nil {
+		return nil, nil, err
+	}
 	if c.elsewhereCache == nil {
 		c.elsewhereCache = map[string]elsewhereHit{}
 	}
 	c.elsewhereCache[q] = elsewhereHit{repos: repos, terms: terms}
-	return repos, terms
+	return repos, terms, nil
 }
 
 // elsewhereUncached runs the whole-machine probe elsewhere memoises. It scans
 // the corpus that costs a search this footer has to account for — the caller
 // records it into the corpus's work exactly once, by way of the cache.
-func (c *corpus) elsewhereUncached(q string, f *searchFlags, sc render.Scope) ([]render.Elsewhere, []render.Term) {
-	wide := scan.Search(c.everyTurn(), scan.Query{
+func (c *corpus) elsewhereUncached(q string, f *searchFlags, sc render.Scope) ([]render.Elsewhere, []render.Term, error) {
+	every, err := c.everything()
+	if err != nil {
+		return nil, nil, err
+	}
+	res, hits, err := scan.SearchSource(every, scan.Query{
 		Text:       q,
 		Tiers:      c.tiers,
 		Exact:      f.Exact,
 		AllTerms:   f.AllTerms,
 		Not:        f.Not,
-		Keep:       f.filter.keep(),
+		Keep:       f.filter.again(),
 		CountWords: f.Words,
-		PerTurn:    true,
 	})
-	c.record(wide)
-	hits := wide.Hits
-	if len(hits) == 0 {
-		return nil, termViews(wide.Terms)
+	if err != nil {
+		return nil, nil, err
+	}
+	c.record(res)
+	if hits.Len() == 0 {
+		return nil, termViews(res.Terms), nil
 	}
 
-	deduped, _ := rank.Dedup(hits)
-	byRepo := map[string]*render.Elsewhere{}
-	sessions := map[string]map[string]struct{}{}
-	needle := strings.ToLower(sc.Repo)
-	for _, h := range deduped {
-		if h.Repo == sc.Repo || strings.Contains(strings.ToLower(h.Repo), needle) {
-			continue
+	inScope := repoMatcher(sc)
+	out := []render.Elsewhere{}
+	for _, r := range rank.Rank(hits, res.TurnsBySession, rank.Concentration).Facets.Repo {
+		if !inScope(r.Value) {
+			out = append(out, render.Elsewhere{Repo: displayRepo(r.Value), Hits: r.Hits, Sessions: r.Sessions})
 		}
-		e := byRepo[h.Repo]
-		if e == nil {
-			e = &render.Elsewhere{Repo: displayRepo(h.Repo)}
-			byRepo[h.Repo] = e
-			sessions[h.Repo] = map[string]struct{}{}
-		}
-		e.Hits += rank.Matches(h)
-		sessions[h.Repo][h.Session] = struct{}{}
-	}
-
-	out := make([]render.Elsewhere, 0, len(byRepo))
-	for id, e := range byRepo {
-		e.Sessions = len(sessions[id])
-		out = append(out, *e)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Hits != out[j].Hits {
@@ -572,7 +530,7 @@ func (c *corpus) elsewhereUncached(q string, f *searchFlags, sc render.Scope) ([
 		}
 		return out[i].Repo < out[j].Repo
 	})
-	return out, nil
+	return out, nil, nil
 }
 
 // betterElsewhere is the repo-scoped half of the failure this tool exists to
@@ -580,28 +538,34 @@ func (c *corpus) elsewhereUncached(q string, f *searchFlags, sc render.Scope) ([
 // zero, and a query that could not be met in full no longer returns zero — it
 // returns weak local partial matches, which look answered. So when the machine
 // carries more of the query than this repo does, the footer says so.
-func (c *corpus) betterElsewhere(q string, f *searchFlags, s searched) []string {
+func (c *corpus) betterElsewhere(q string, f *searchFlags, s searched) ([]string, error) {
 	if s.scope.All || s.scope.Repo == "" || !s.scan.Match.Relaxed() || len(s.ranked.Sessions) == 0 {
-		return nil
+		return nil, nil
 	}
-	wide := scan.Search(c.everyTurn(), scan.Query{
+	every, err := c.everything()
+	if err != nil {
+		return nil, err
+	}
+	wide, err := scan.Measure(every, scan.Query{
 		Text:       q,
 		Tiers:      c.tiers,
 		Exact:      f.Exact,
 		AllTerms:   f.AllTerms,
 		Not:        f.Not,
-		Keep:       f.filter.keep(),
+		Keep:       f.filter.again(),
 		NearbyMax:  -1,
 		CountWords: f.Words,
-		PerTurn:    true,
 	})
+	if err != nil {
+		return nil, err
+	}
 	c.record(wide)
 	if wide.Match.Required <= s.scan.Match.Required {
-		return nil
+		return nil, nil
 	}
 	return []string{fmt.Sprintf(
 		"turns elsewhere on this machine carry %d of the %d terms, against %d here — run: recall find %s --all",
-		wide.Match.Required, wide.Match.Total, s.scan.Match.Required, shellArg(q))}
+		wide.Match.Required, wide.Match.Total, s.scan.Match.Required, shellArg(q))}, nil
 }
 
 // shellArg quotes a suggested command's query so pasting it back is one
@@ -705,7 +669,7 @@ func ago(d time.Duration) string {
 
 // sessionViews cuts the ranked sessions down to what will be printed and
 // reports the caps it applied, which the coverage line then declares.
-func sessionViews(sessions []rank.Session, limit, perSession int) ([]render.Session, []render.Limit) {
+func (c *corpus) sessionViews(sessions []rank.Session, limit, perSession int) ([]render.Session, []render.Limit, error) {
 	var limits []render.Limit
 	shown := sessions
 	if len(shown) > limit {
@@ -715,16 +679,17 @@ func sessionViews(sessions []rank.Session, limit, perSession int) ([]render.Sess
 
 	out := make([]render.Session, 0, len(shown))
 	cutHits, allHits := 0, 0
-	for _, s := range shown {
-		matched := rank.Best(s.Turnwise, perSession)
-		allHits += len(s.Turnwise)
+	for i := range shown {
+		s := &shown[i]
+		matched := s.Best(perSession)
+		allHits += s.Matched()
 		cutHits += len(matched)
 		view := render.Session{
 			ID:         s.ID,
 			Repo:       displayRepo(s.Repo),
 			Branch:     s.Branch,
 			Hits:       s.HitCount,
-			HitTurns:   len(s.Turnwise),
+			HitTurns:   s.Matched(),
 			Turns:      s.Turns,
 			TurnsKnown: s.TurnsKnown,
 			AgentHits:  s.AgentHits,
@@ -734,29 +699,33 @@ func sessionViews(sessions []rank.Session, limit, perSession int) ([]render.Sess
 			Shown:      make([]render.Hit, 0, len(matched)),
 		}
 		for _, m := range matched {
-			view.Shown = append(view.Shown, hitView(m))
+			t, err := c.view.Turn(m.At, m.TextLen)
+			if err != nil {
+				return nil, nil, err
+			}
+			view.Shown = append(view.Shown, hitView(t, m))
 		}
 		out = append(out, view)
 	}
 	if cutHits < allHits {
 		limits = append(limits, render.Limit{Flag: "--hits", What: "matched turns", Shown: cutHits, Total: allHits})
 	}
-	return out, limits
+	return out, limits, nil
 }
 
-func hitView(m rank.Matched) render.Hit {
+func hitView(t schema.Turn, m rank.Matched) render.Hit {
 	return render.Hit{
-		UUID:        m.UUID,
-		TS:          m.TS,
-		Tier:        m.Tier,
-		Author:      m.Author,
-		Agent:       m.Agent,
+		UUID:        t.UUID,
+		TS:          t.TS,
+		Tier:        t.Tier,
+		Author:      t.Author,
+		Agent:       t.Agent,
 		Offset:      m.Offset,
 		Length:      m.Length,
 		Occurrences: m.Occurrences,
-		Match:       m.Match,
+		Match:       m.Kind,
 		Terms:       m.Terms,
-		Snippet:     render.Snippet(m.Text, m.Offset, m.Length, render.DefaultSnippet),
+		Snippet:     render.Snippet(t.Text, m.Offset, m.Length, render.DefaultSnippet),
 	}
 }
 

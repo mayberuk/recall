@@ -44,13 +44,15 @@ bench-gate:
 	$(GO) run ./bench/cmd/benchrun gate
 
 bench-micro:
-	$(GO) test -run '^$$' -bench . -benchmem -count=1 $$($(GO) run ./bench/cmd/benchrun packages)
+	$(GO) test -run '^$$' -bench . -benchmem -count=1 $(BENCH_FLAGS) $$($(GO) run ./bench/cmd/benchrun packages)
 
 # bench-compare fails on an allocation regression against the committed
 # baseline. Allocation counts are what CI can judge: they are the same number on
-# any machine, where a nanosecond is not.
+# any machine, where a nanosecond is not. That takes one core: on several, every
+# worker that meets a session allocates its record of it, and which ones do is a
+# matter of scheduling.
 bench-compare:
-	$(MAKE) bench-micro | $(GO) run ./bench/cmd/benchrun compare -threshold $(ALLOC_THRESHOLD)
+	$(MAKE) bench-micro BENCH_FLAGS='-cpu 1' | $(GO) run ./bench/cmd/benchrun compare -threshold $(ALLOC_THRESHOLD)
 
 bench-baseline:
 	$(GO) run ./bench/cmd/benchrun baseline
