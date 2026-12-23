@@ -3,9 +3,12 @@ package scan
 import (
 	"cmp"
 	"errors"
+	"maps"
 	"math/rand"
 	"reflect"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -30,6 +33,15 @@ type lentSource struct {
 
 func (l *lentSource) Len() int          { return len(l.blocks) }
 func (l *lentSource) Interleaved() bool { return l.interleaved }
+
+// Size makes every third block a large one, so that every test over this source
+// also covers the memory large blocks share.
+func (l *lentSource) Size(i int) int64 {
+	if i%3 == 2 {
+		return largeBlock + 1
+	}
+	return 0
+}
 
 func (l *lentSource) Read(i int, dst *schema.Batch) error {
 	spoil(dst.Buf)
@@ -293,6 +305,52 @@ func (f faulty) Read(i int, dst *schema.Batch) error {
 }
 
 // Which file an error names may not depend on which worker met trouble first.
+// roomySource records which memory each block was read into.
+type roomySource struct {
+	lentSource
+	mu    sync.Mutex
+	large map[*schema.Batch]int
+	small map[*schema.Batch]int
+}
+
+func (r *roomySource) Read(i int, dst *schema.Batch) error {
+	r.mu.Lock()
+	if r.Size(i) > largeBlock {
+		r.large[dst]++
+	} else {
+		r.small[dst]++
+	}
+	r.mu.Unlock()
+	return r.lentSource.Read(i, dst)
+}
+
+func TestLargeBlocksShareOneSetOfBuffers(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(8))
+	src := &roomySource{large: map[*schema.Batch]int{}, small: map[*schema.Batch]int{}}
+	for i := range 300 {
+		src.turns = append(src.turns, schema.Turn{Session: "s", Tier: schema.TierConversation, Text: strconv.Itoa(i)})
+		src.blocks = append(src.blocks, []int{i})
+	}
+	seen, err := Over(src, nil, func() map[string]bool { return map[string]bool{} }, func(w map[string]bool, _ int, turns []schema.Turn) {
+		w[strings.Clone(turns[0].Text)] = true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := map[string]bool{}
+	for _, w := range seen {
+		maps.Copy(all, w)
+	}
+	if len(all) != 300 {
+		t.Errorf("%d of 300 turns were visited", len(all))
+	}
+	for dst, n := range src.large {
+		if len(src.large) != 1 || n != 100 || src.small[dst] != 0 {
+			t.Errorf("100 large blocks went to %d sets of buffers, one of which also took %d small ones", len(src.large), src.small[dst])
+		}
+	}
+}
+
 func TestTheErrorIsTheFirstBlocksThatFailed(t *testing.T) {
 	withShardSize(t, 10)
 	first, second := errors.New("block 3"), errors.New("block 6")

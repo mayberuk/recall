@@ -12,7 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   memory; now a pass reads 256 KB blocks into buffers it reuses, keeps 80 bytes for each matching
   turn, and reads back the text of only the turns it prints. Answers are unchanged, byte for byte,
   but for the count corrected below and, in a search over several agents, hits that tie: those now
-  come agent by agent.
+  come agent by agent. A turn longer than a block makes that block longer, so those over 1 MB are
+  read one at a time into one set of buffers, not one for each core: a search of sessions with an
+  8 MB message in one of every four peaks at 31 MB.
   Peak memory, 1.5.0 against this:
 
   | | 1.4 GB archive | 5.3 GB archive |
@@ -41,6 +43,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and one damaged spot could leave made-up turns behind it. `recall doctor` now goes by the turns
   themselves: it keeps each one the damage did not touch. An ordinary update that meets damage in a
   tier it has to rewrite stops and says so, where it used to drop the turns past it.
+  A turn that only looks like one, in the bytes damage left behind, is told apart by its author and
+  time as well as its ids, and a long damaged stretch no longer makes the repair slow: 0.7 s for a
+  510 MB file with one.
+- **An archive written by 1.0.0 keeps its turns.** Its files hold the same turns without a block
+  table. They are now read and rewritten in the current format, where they were taken for damage and
+  rebuilt from the transcripts still on disk.
 
 ### Fixed
 

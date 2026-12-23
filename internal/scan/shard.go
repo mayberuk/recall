@@ -24,7 +24,7 @@ type search struct {
 	// other.
 	bucket func() bucket
 
-	bufs []*buffers
+	mem memory
 
 	// searched is how much text of each block the first pass read, which is what
 	// the suggestion budget is measured in.
@@ -237,7 +237,7 @@ func (s *search) pass(m *matcher, res *Result) (merged, error) {
 	// saving: a worker behind it holds turns the merge would throw away.
 	var best atomic.Int64
 	best.Store(int64(need))
-	shards, err := overBlocks(s.src, &s.bufs, nil, func() *shard {
+	shards, err := overBlocks(s.src, &s.mem, nil, func() *shard {
 		return &shard{
 			m: m.fork(), need: need, hits: s.bucket(), below: s.bucket(),
 			carried: make([]bool, len(m.terms)), belowCarried: make([]bool, len(m.terms)),
