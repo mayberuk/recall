@@ -129,8 +129,10 @@ type filter struct {
 	branch  string
 	agent   string
 	session string
-	since   time.Time
-	until   time.Time
+	// sessions replaces the session prefix when --session named a RuCode thread.
+	sessions map[string]bool
+	since    time.Time
+	until    time.Time
 
 	// self is the session doing the asking. Asking what happened before and
 	// getting your own session back is worse than useless, so it is excluded by
@@ -197,7 +199,7 @@ func (f *filter) accepts(dropped *dropCounts) func(*schema.Turn) bool {
 			return false
 		case f.agent != "" && !strings.Contains(strings.ToLower(t.Agent), strings.ToLower(f.agent)):
 			return false
-		case f.session != "" && !strings.HasPrefix(t.Session, f.session):
+		case f.session != "" && !f.inSession(t):
 			return false
 		case f.self != "" && t.Session == f.self:
 			dropped.self.Add(1)

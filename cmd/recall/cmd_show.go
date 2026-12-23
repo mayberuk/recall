@@ -52,6 +52,7 @@ func init() {
 	Describe("show", "<session> [query]", "recover what was concluded, with the turns around it",
 		newShowCmd().fs,
 		"recall show 5fd86b00",
+		"recall show t3-thread://v2/<environment>/<thread>",
 		`recall show 5fd86b00 "build number"`,
 		"recall show 5fd86b00 --turn a1db2039",
 		"recall show 5fd86b00 bitrise --results --around 5",
@@ -87,7 +88,7 @@ func show(args []string, out io.Writer) error {
 		return err
 	}
 	defer c.close()
-	found, err := resolveSession(c.src, words[0])
+	found, err := c.lookupSession(words[0])
 	if err != nil {
 		return err
 	}

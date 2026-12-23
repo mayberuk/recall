@@ -53,7 +53,7 @@ type SearchArgs struct {
 	Author  string `json:"author,omitempty" jsonschema:"only turns by human, assistant, agent or system"`
 	Branch  string `json:"branch,omitempty" jsonschema:"only turns recorded on this git branch"`
 	Agent   string `json:"agent,omitempty" jsonschema:"only turns from a subagent whose name contains this; it narrows turns within the transcripts provider already selected, and is not the provider"`
-	Session string `json:"session,omitempty" jsonschema:"only this session, by id or unique prefix"`
+	Session string `json:"session,omitempty" jsonschema:"only this session, by id or unique prefix; or a RuCode thread id or link, for all its sessions"`
 	Since   string `json:"since,omitempty" jsonschema:"only turns at or after this: 2w, 3d, 12h, 45min, a date, or a UTC time like 2026-08-01T09:30"`
 	Until   string `json:"until,omitempty" jsonschema:"only turns at or before this: 2w, 3d, 12h, 45min, a date, or a UTC time like 2026-08-01T09:30"`
 	Mine    bool   `json:"mine,omitempty" jsonschema:"only turns you typed, the same as author human"`
@@ -98,7 +98,7 @@ type WhenArgs struct {
 // only required field: show recovers one named session, and a query merely
 // anchors the windows inside it.
 type ShowArgs struct {
-	Session string `json:"session" jsonschema:"the session to show, by id or unique prefix"`
+	Session string `json:"session" jsonschema:"the session to show, by id or unique prefix, or a RuCode thread id or t3-thread:// link"`
 
 	Query string `json:"query,omitempty" jsonschema:"anchor the windows on the turns carrying this; without it the window sits at the end of the session, where a conclusion is"`
 	Turn  string `json:"turn,omitempty" jsonschema:"anchor the window on this record uuid, which is the second half of a session:uuid citation from recall_turns"`

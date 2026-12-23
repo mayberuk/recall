@@ -35,6 +35,9 @@ func (c *turnsCmd) list(out io.Writer, nextPage func(skip int) string) error {
 		return err
 	}
 	defer corp.close()
+	if err := corp.filterThread(f); err != nil {
+		return err
+	}
 
 	res, set, err := scan.SearchSource(corp.src, scan.Query{
 		Tiers: corp.tiers, ListAll: true, Keep: f.filter.keep(), CountWords: f.Words,

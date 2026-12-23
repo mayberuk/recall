@@ -19,19 +19,14 @@ type located struct {
 
 func (l located) holds(block int) bool { return l.in[block] }
 
-// resolveSession accepts a unique prefix, because a session id is 36 characters
-// and every one of them comes off another command's output. An id that is the
-// prefix itself wins over any longer one.
-func resolveSession(src scan.Source, prefix string) (located, error) {
-	if prefix == "" {
-		return located{}, fperr.New(fperr.ArgError, "show needs a session id")
-	}
+// locate is every session match accepts, with the blocks that hold its turns.
+func locate(src scan.Source, match func(id string) bool) (map[string]map[int]bool, error) {
 	type found map[string]map[int]bool
 	parts, err := scan.Over(src, nil, func() found { return found{} }, func(f found, block int, turns []schema.Turn) {
 		last := ""
 		for i := range turns {
 			id := turns[i].Session
-			if id == last || !strings.HasPrefix(id, prefix) {
+			if id == last || !match(id) {
 				continue
 			}
 			in := f[id]
@@ -44,7 +39,7 @@ func resolveSession(src scan.Source, prefix string) (located, error) {
 		}
 	})
 	if err != nil {
-		return located{}, err
+		return nil, err
 	}
 	all := found{}
 	for _, part := range parts {
@@ -57,6 +52,20 @@ func resolveSession(src scan.Source, prefix string) (located, error) {
 			}
 		}
 	}
+	return all, nil
+}
+
+// resolveSession accepts a unique prefix, because a session id is 36 characters
+// and every one of them comes off another command's output. An id that is the
+// prefix itself wins over any longer one.
+func resolveSession(src scan.Source, prefix string) (located, error) {
+	if prefix == "" {
+		return located{}, fperr.New(fperr.ArgError, "show needs a session id")
+	}
+	all, err := locate(src, func(id string) bool { return strings.HasPrefix(id, prefix) })
+	if err != nil {
+		return located{}, err
+	}
 	if in, ok := all[prefix]; ok {
 		return located{id: prefix, in: in}, nil
 	}
@@ -68,7 +77,8 @@ func resolveSession(src scan.Source, prefix string) (located, error) {
 
 	switch len(ids) {
 	case 0:
-		return located{}, fperr.New(fperr.NotFound, "no archived session id starts with %q", prefix)
+		return located{}, fperr.New(fperr.NotFound,
+			"no session matches %q — pass a session id or a unique prefix of one, a RuCode thread id (full UUID) or a t3-thread:// link", prefix)
 	case 1:
 		return located{id: ids[0], in: all[ids[0]]}, nil
 	default:

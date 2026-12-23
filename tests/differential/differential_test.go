@@ -93,6 +93,12 @@ var expectedDeltas = []struct {
 		reason: "--since and --until take minutes and a time of day.",
 	},
 	{
+		name:   "guide",
+		from:   "  Any unique prefix works: recall show 5fd86b00\n",
+		to:     "  Any unique prefix, RuCode thread id or t3-thread:// link: recall show 5fd86b00\n",
+		reason: "a RuCode thread id or link names a session too.",
+	},
+	{
 		name: "guide",
 		from: "  searched with --results; tool command lines with --tools.\n",
 		to: "  searched with --results; tool command lines with --tools, where a call that\n" +

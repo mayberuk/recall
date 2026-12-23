@@ -87,7 +87,7 @@ func (s *searchFlags) bindFor(fs *flag.FlagSet, unit, ids string) {
 	fs.StringVar(&s.Author, "author", s.Author, "only turns by human, assistant, agent or system")
 	fs.StringVar(&s.Branch, "branch", s.Branch, "only turns recorded on this git branch")
 	fs.StringVar(&s.Agent, "agent", s.Agent, "only turns from a subagent whose name contains this")
-	fs.StringVar(&s.Session, "session", s.Session, "only this session, by id or unique prefix")
+	fs.StringVar(&s.Session, "session", s.Session, "only this session, by id or unique prefix; or a RuCode thread id or link, for all its sessions")
 	fs.StringVar(&s.Since, "since", s.Since, "only turns at or after this: 2w, 3d, 12h, 45min, a date, or a UTC time like 2026-08-01T09:30")
 	fs.StringVar(&s.Until, "until", s.Until, "only turns at or before this: 2w, 3d, 12h, 45min, a date, or a UTC time like 2026-08-01T09:30")
 	fs.BoolVar(&s.IncludeSelf, "include-self", s.IncludeSelf, "include the session asking the question")
@@ -224,6 +224,9 @@ type corpus struct {
 	// refreshedAgo is how stale the archive is in words. With --no-update in the
 	// mix a caller otherwise cannot tell whether it is reading current data.
 	refreshedAgo string
+
+	// threadNote says which sessions a RuCode thread id stood for.
+	threadNote string
 
 	// startedAt is set on the first line of openCorpus, so the elapsed figure
 	// the stats footer reports covers the archive refresh, the load, every
@@ -444,6 +447,9 @@ type searched struct {
 // comes from — skipping it would report an answer the caller's own repo
 // holds as merely "found elsewhere".
 func (c *corpus) search(q string, f *searchFlags, mode rank.Mode) (searched, error) {
+	if err := c.filterThread(f); err != nil {
+		return searched{}, err
+	}
 	res, hits, err := scan.SearchSource(c.src, scan.Query{
 		Text:       q,
 		Tiers:      c.tiers,
@@ -642,6 +648,9 @@ func (c *corpus) notes(f *searchFlags, skipped drops) []string {
 	var out []string
 	if f != nil {
 		out = append(out, skipped.narrowings()...)
+	}
+	if c.threadNote != "" {
+		out = append(out, c.threadNote)
 	}
 	if len(c.unknown) > 0 {
 		out = append(out, fmt.Sprintf(

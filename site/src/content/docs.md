@@ -231,6 +231,13 @@ any machine.
 
 Session ids match on **any unique prefix**, so `recall show 5fd86b00` is enough.
 
+Wherever a session is named (`show`, `recap`, `resume`, `--session` and the MCP equivalents), a
+RuCode thread id or a `t3-thread://v2/<environment>/<thread>` link works too. recall tries it as a
+session first; if nothing matches, it asks `t3 thread show` for the thread's sessions. `--session`
+matches all of them, while `show`, `recap` and `resume` use the newest one in the archive and name
+the others. This needs `t3` (on `PATH` or under `~/.t3/runtime/versions`) and a RuCode release
+that reports a thread's `sessionIds`.
+
 ## What is searched, and what is not
 
 By default recall reads **conversation only**: what you and your agent said to each other. That is

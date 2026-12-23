@@ -61,9 +61,16 @@ func resume(args []string, out, errw io.Writer) error {
 		return err
 	}
 	defer c.close()
-	view, err := resumeView(c.src, words[0])
+	found, err := c.lookupSession(words[0])
 	if err != nil {
 		return err
+	}
+	view, err := resumeView(c.src, found.id)
+	if err != nil {
+		return err
+	}
+	if c.threadNote != "" {
+		view.Notes = append(view.Notes, c.threadNote)
 	}
 
 	// Stdout stays one eval-safe line; notes go to stderr instead. --json and

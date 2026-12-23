@@ -100,7 +100,7 @@ MACHINE FORMS
   --ids              session ids only, one per line
 
 SESSION IDS
-  Any unique prefix works: recall show 5fd86b00
+  Any unique prefix, RuCode thread id or t3-thread:// link: recall show 5fd86b00
   recall turns stamps each passage session:uuid, and recall show <session>
   --turn <uuid> jumps straight back to it.
   show quotes turns whole, so one window can be tens of kilobytes: --chars N
@@ -146,6 +146,8 @@ WHAT IS SEARCHED, AND WHAT IS NOT
   Every narrowing above, plus any correction or synonym substitution, is
   printed in the ── footer. If the footer does not mention it, it did not
   happen.
+  A session is named by an id, a unique prefix of one, or a RuCode thread id
+  or t3-thread:// link.
 
 EXIT CODES
   0 hits   1 ran and matched nothing   2 bad usage   3 archive unreadable

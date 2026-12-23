@@ -11,6 +11,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`recall turns` with no query lists turns in time order**, oldest first, filtered by `--session`,
   `--since`, `--until`, `--mine` and the other narrowing flags, with `--skip` for the next page. MCP
   `recall_turns` no longer requires `query`.
+- **A RuCode thread id or `t3-thread://` link works wherever a session id does**: `show`, `recap`,
+  `resume`, `--session` and the MCP equivalents. `--session` matches all the thread's sessions; the
+  others use the newest archived one and name the rest. It asks `t3 thread show`, and needs a RuCode
+  release that reports `sessionIds`.
 - **The command you ran ranks above searches for it.** With `--tools`, a tool call whose every
   match sits inside a search (`rg`, `grep`, `git log -S`, `find -name`, `recall`, the Grep and Glob
   tools and the like) ranks lower. Nothing is hidden and no count changes.
