@@ -56,7 +56,7 @@ WHAT IS SEARCHED, AND WHAT IS NOT
   so they change with --all, --repo and --session. They are not corpus totals.
 
 NARROWING
-  --since 2w --until 3d      also 12h, 2026-08-01
+  --since 2w --until 3d      also 12h, 45min, 2026-08-01, 2026-08-01T09:30 (UTC)
   --author human|assistant|agent|system     --mine is --author human
   --branch <name>   --agent <name>   --session <id>   --repo <name>
 

@@ -34,6 +34,19 @@ var relativeUnits = map[byte]time.Duration{
 	'y': 365 * 24 * time.Hour,
 }
 
+// whenLayouts are the dates and times parseWhen reads. One without a zone is
+// UTC, like every time recall prints.
+var whenLayouts = []string{
+	time.RFC3339,
+	"2006-01-02T15:04Z07:00",
+	"2006-01-02T15:04:05",
+	"2006-01-02T15:04",
+	"2006-01-02 15:04:05",
+	"2006-01-02 15:04",
+	"2006-01-02",
+	"2006-01",
+}
+
 // parseWhen reads either a relative age (`2w`, `3d`, `12h`) or a date. Relative
 // forms are subtracted from now, which is what makes `--since 2w` mean the last
 // two weeks rather than a fortnight after the epoch.
@@ -45,18 +58,32 @@ func parseWhen(flag, v string, now time.Time) (time.Time, error) {
 	if d, ok := relative(v); ok {
 		return now.Add(-d), nil
 	}
-	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02 15:04", "2006-01-02", "2006-01"} {
+	for _, layout := range whenLayouts {
 		if t, err := time.Parse(layout, v); err == nil {
 			return t, nil
 		}
 	}
 	return time.Time{}, fperr.New(fperr.ArgError,
-		"%s takes an age like 2w, 3d or 12h, or a date like 2026-08-01, got %q", flag, v)
+		"%s takes an age like 2w, 3d, 12h or 45min, a date like 2026-08-01, or a UTC time like 2026-08-01T09:30, got %q", flag, v)
+}
+
+// stamp is t in a form parseWhen reads back, so a footer can be pasted.
+func stamp(t time.Time) string {
+	t = t.UTC()
+	if t.Equal(t.Truncate(24 * time.Hour)) {
+		return t.Format("2006-01-02")
+	}
+	return t.Format("2006-01-02T15:04")
 }
 
 func relative(v string) (time.Duration, bool) {
 	if len(v) < 2 {
 		return 0, false
+	}
+	// "m" is months, so minutes are spelled out.
+	if minutes, ok := strings.CutSuffix(strings.ToLower(v), "min"); ok {
+		n, err := strconv.Atoi(minutes)
+		return time.Duration(n) * time.Minute, err == nil && n >= 0
 	}
 	unit, ok := relativeUnits[v[len(v)-1]|0x20]
 	if !ok {
@@ -245,10 +272,10 @@ func (f filter) limits(scannedTurns, totalTurns int) []render.Limit {
 		named = append(named, "--session "+f.session)
 	}
 	if !f.since.IsZero() {
-		named = append(named, "--since "+f.since.Format("2006-01-02"))
+		named = append(named, "--since "+stamp(f.since))
 	}
 	if !f.until.IsZero() {
-		named = append(named, "--until "+f.until.Format("2006-01-02"))
+		named = append(named, "--until "+stamp(f.until))
 	}
 	if len(named) == 0 {
 		return nil

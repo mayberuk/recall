@@ -54,8 +54,8 @@ type SearchArgs struct {
 	Branch  string `json:"branch,omitempty" jsonschema:"only turns recorded on this git branch"`
 	Agent   string `json:"agent,omitempty" jsonschema:"only turns from a subagent whose name contains this; it narrows turns within the transcripts provider already selected, and is not the provider"`
 	Session string `json:"session,omitempty" jsonschema:"only this session, by id or unique prefix"`
-	Since   string `json:"since,omitempty" jsonschema:"only turns at or after this: 2w, 3d, 12h or a date"`
-	Until   string `json:"until,omitempty" jsonschema:"only turns at or before this: 2w, 3d, 12h or a date"`
+	Since   string `json:"since,omitempty" jsonschema:"only turns at or after this: 2w, 3d, 12h, 45min, a date, or a UTC time like 2026-08-01T09:30"`
+	Until   string `json:"until,omitempty" jsonschema:"only turns at or before this: 2w, 3d, 12h, 45min, a date, or a UTC time like 2026-08-01T09:30"`
 	Mine    bool   `json:"mine,omitempty" jsonschema:"only turns you typed, the same as author human"`
 
 	IncludeSelf   bool `json:"include_self,omitempty" jsonschema:"include the session asking the question"`

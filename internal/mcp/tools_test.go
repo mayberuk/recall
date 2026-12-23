@@ -384,7 +384,7 @@ func TestInputSchemaDescriptionsAreTheCLIsOwnHelpStrings(t *testing.T) {
 		"exact":     "match terms literally, without stem expansion",
 		"all_terms": "require every term, returning nothing rather than the best partial match",
 		"hits":      "most matched turns to show per session",
-		"since":     "only turns at or after this: 2w, 3d, 12h or a date",
+		"since":     "only turns at or after this: 2w, 3d, 12h, 45min, a date, or a UTC time like 2026-08-01T09:30",
 		"no_update": "search the archive as it stands, skipping the refresh from disk",
 	} {
 		if got := description(t, props, field); got != want {

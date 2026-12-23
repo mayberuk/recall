@@ -86,6 +86,12 @@ var expectedDeltas = []struct {
 	reason   string
 }{
 	{
+		name:   "guide",
+		from:   "  --since 2w --until 3d      also 12h, 2026-08-01\n",
+		to:     "  --since 2w --until 3d      also 12h, 45min, 2026-08-01, 2026-08-01T09:30 (UTC)\n",
+		reason: "--since and --until take minutes and a time of day.",
+	},
+	{
 		name: "guide",
 		from: "recall — what was said in any past Claude Code session on this machine.",
 		to:   "recall — what was said in any past session of the selected agent, on this machine.",
@@ -172,6 +178,13 @@ func applyExpectedDeltas(t *testing.T, name, base string) string {
 // invariant produced by a different function (render.byteSize) and must keep
 // failing if it changes.
 var bytesOfPattern = regexp.MustCompile(`\d+\.\d (?:KB|MB)|\d+ B\b`)
+
+// footerTime is the time of day a footer's --since or --until carries. It
+// follows the clock for a relative age, so no literal delta can name it, and it
+// grows the size footer that counts it.
+var footerTime = regexp.MustCompile(`(--(?:since|until) \d{4}-\d{2}-\d{2})T\d{2}:\d{2}`)
+
+var footerSize = regexp.MustCompile(`\d+ B · ~\d+ tokens`)
 
 func normalizeDoctorSizes(s string) string {
 	return bytesOfPattern.ReplaceAllString(s, sizePlaceholder)
@@ -363,6 +376,11 @@ func TestOutputIsByteIdenticalToTheBaseline(t *testing.T) {
 			if c.args[0] == "doctor" {
 				base.stdout = normalizeDoctorSizes(base.stdout)
 				head.stdout = normalizeDoctorSizes(head.stdout)
+			}
+			if c.name == "since" || c.name == "until" {
+				head.stdout = footerTime.ReplaceAllString(head.stdout, "$1")
+				head.stdout = footerSize.ReplaceAllString(head.stdout, sizePlaceholder)
+				base.stdout = footerSize.ReplaceAllString(base.stdout, sizePlaceholder)
 			}
 			base.stdout = applyExpectedDeltas(t, c.name, base.stdout)
 			if base.equal(head) {
