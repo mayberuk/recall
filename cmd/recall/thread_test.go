@@ -24,6 +24,21 @@ const (
 	absentSession = "07777777-7777-4777-8777-777777777777"
 )
 
+// No test finds the host's t3: one that needs a t3 installs a fake.
+func TestMain(m *testing.M) {
+	findT3 = func() (string, bool) { return "", false }
+	os.Exit(m.Run())
+}
+
+// searchForT3 turns the real lookup on for one test, which must control PATH
+// or HOME so that only its own fake can be found.
+func searchForT3(t *testing.T) {
+	t.Helper()
+	was := findT3
+	findT3 = installedT3
+	t.Cleanup(func() { findT3 = was })
+}
+
 // threadStore holds two sessions of one thread and one that is not in it.
 func threadStore(t *testing.T) {
 	t.Helper()
@@ -50,6 +65,7 @@ func fakeT3(t *testing.T, stdout string, exit int) (argsFile string) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	searchForT3(t)
 	return argsFile
 }
 
@@ -191,16 +207,20 @@ func TestThreadLookupFailuresSayWhatWentWrong(t *testing.T) {
 			threadStore(t)
 			fakeT3(t, tc.stdout, tc.exit)
 
-			_, err := callShow(t, threadID)
-			var coded *fperr.Error
-			if !errors.As(err, &coded) || coded.Code != tc.code {
-				t.Fatalf("err = %v, want code %s", err, tc.code)
-			}
-			if !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("%q does not say %q", err, tc.want)
-			}
-			if strings.Contains(err.Error(), "IGNORE") {
-				t.Errorf("the error repeats t3's output: %q", err)
+			// A bare UUID matched no session whatever t3 did; a link names a
+			// thread, so its code says what went wrong with the lookup.
+			for ref, code := range map[string]fperr.Code{threadID: fperr.NotFound, threadLink: tc.code} {
+				_, err := callShow(t, ref)
+				var coded *fperr.Error
+				if !errors.As(err, &coded) || coded.Code != code {
+					t.Fatalf("%s: err = %v, want code %s", ref, err, code)
+				}
+				if !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("%q does not say %q", err, tc.want)
+				}
+				if strings.Contains(err.Error(), "IGNORE") {
+					t.Errorf("the error repeats t3's output: %q", err)
+				}
 			}
 		})
 	}
@@ -210,9 +230,10 @@ func TestT3IsFoundInTheNewestInstalledRuntimeWhenNotOnPath(t *testing.T) {
 	threadStore(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("PATH", t.TempDir())
+	searchForT3(t)
 
-	_, err := callShow(t, threadID)
+	_, err := callShow(t, threadLink)
 	if err == nil || !strings.Contains(err.Error(), "t3 is not installed") {
 		t.Fatalf("err = %v, want t3 not installed", err)
 	}
@@ -264,5 +285,46 @@ func TestMCPShowAndTurnsTakeAThreadLink(t *testing.T) {
 	}
 	if got := textsOf(view); len(got) != 2 {
 		t.Errorf("listed %q, want both sessions", got)
+	}
+}
+
+// Most people have no RuCode, and a bare UUID may just be a session they do not
+// have.
+func TestAnUnknownUUIDWithoutT3IsAnOrdinaryMiss(t *testing.T) {
+	threadStore(t)
+	var out, errOut bytes.Buffer
+
+	for verb, run := range map[string]func() error{
+		"show":   func() error { _, err := callShow(t, threadID); return err },
+		"recap":  func() error { _, err := callRecap(t, threadID); return err },
+		"resume": func() error { return resume([]string{threadID}, &out, &errOut) },
+		"search": func() error { _, err := callTurns(t, "pack", "--session", threadID); return err },
+		"list":   func() error { _, err := callTurns(t, "--session", threadID); return err },
+		"find":   func() error { _, _, err := callFind(t, "pack", "--session", threadID); return err },
+	} {
+		err := run()
+		var coded *fperr.Error
+		if !errors.As(err, &coded) || coded.Code != fperr.NotFound {
+			t.Errorf("%s: err = %v, want not_found", verb, err)
+			continue
+		}
+		if !strings.HasPrefix(coded.Msg, "no session matches") || strings.Contains(coded.Msg, "installed") {
+			t.Errorf("%s: %q, want the ordinary miss", verb, coded.Msg)
+		}
+	}
+}
+
+func TestAThreadLinkWithoutT3SaysT3IsMissing(t *testing.T) {
+	threadStore(t)
+
+	for verb, run := range map[string]func() error{
+		"show": func() error { _, err := callShow(t, threadLink); return err },
+		"list": func() error { _, err := callTurns(t, "--session", threadLink); return err },
+	} {
+		err := run()
+		var coded *fperr.Error
+		if !errors.As(err, &coded) || coded.Code != fperr.ToolMissing || !strings.Contains(coded.Msg, "t3 is not installed") {
+			t.Errorf("%s: err = %v, want tool_missing saying t3 is not installed", verb, err)
+		}
 	}
 }

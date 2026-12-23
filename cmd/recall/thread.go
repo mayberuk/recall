@@ -82,12 +82,23 @@ func (c *capped) Write(p []byte) (int, error) {
 // threadSessions asks RuCode for a thread's session ids, oldest first. What t3
 // prints is untrusted: none of it reaches an error, and only values shaped like
 // session ids are accepted.
-func threadSessions(ref, thread string) ([]string, error) {
+//
+// A bare UUID may only be an unknown session id, and most users have no RuCode,
+// so every failure for one is not_found, and without t3 it is miss unchanged.
+// A link can only mean a thread.
+func threadSessions(ref, thread string, miss error) ([]string, error) {
+	bare := ref == thread
 	fail := func(code fperr.Code, why string, args ...any) error {
+		if bare {
+			code = fperr.NotFound
+		}
 		return fperr.New(code, "no session matches %q, and as a RuCode thread: "+why, append([]any{ref}, args...)...)
 	}
 	path, ok := findT3()
 	if !ok {
+		if bare {
+			return nil, miss
+		}
 		return nil, fail(fperr.ToolMissing, "t3 is not installed (not on PATH or under ~/.t3/runtime/versions)")
 	}
 
@@ -141,8 +152,11 @@ func threadSessions(ref, thread string) ([]string, error) {
 	return ids, nil
 }
 
-// findT3 is the t3 on PATH, or else the newest RuCode runtime's own.
-func findT3() (string, bool) {
+// findT3 is a variable so that the tests never run the host's own t3.
+var findT3 = installedT3
+
+// installedT3 is the t3 on PATH, or else the newest RuCode runtime's own.
+func installedT3() (string, bool) {
 	if path, err := exec.LookPath("t3"); err == nil {
 		return path, true
 	}
@@ -222,7 +236,7 @@ func lookupThread(src scan.Source, ref string, notFound error) (thread, error) {
 	if !ok {
 		return thread{}, notFound
 	}
-	ids, err := threadSessions(ref, id)
+	ids, err := threadSessions(ref, id, notFound)
 	if err != nil {
 		return thread{}, err
 	}
