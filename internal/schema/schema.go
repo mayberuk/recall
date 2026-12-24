@@ -25,6 +25,8 @@ const (
 // System covers user-role records that are not typed: slash-command wrappers,
 // local-command-stdout, compact continuation summaries, sdk prompts sent to
 // subagents. They stay searchable but are never attributed to the operator.
+// Unknown is a message a relay delivered, which may be the operator's or another
+// agent's: it ranks like either and is never claimed as human.
 type Author string
 
 const (
@@ -32,7 +34,16 @@ const (
 	AuthorAssistant Author = "assistant"
 	AuthorAgent     Author = "agent"
 	AuthorSystem    Author = "system"
+	AuthorUnknown   Author = "unknown"
 )
+
+// Label is the author as text output names it.
+func (a Author) Label() string {
+	if a == AuthorUnknown {
+		return "unknown sender"
+	}
+	return string(a)
+}
 
 // Turn is one stripped turn, the archive record. Nothing downstream of strip
 // parses raw JSONL.

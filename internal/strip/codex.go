@@ -240,7 +240,7 @@ func (d *codexDecoder) responseItem(payload jsonl.Value) codexPart {
 	typ := payload.Get("type").String()
 	switch typ {
 	case codexMessage:
-		return codexPart{schema.TierConversation, codexAuthor(payload.Get("role").String()), codexText(payload)}
+		return codexPart{schema.TierConversation, codexAuthor(payload), codexText(payload)}
 	case codexFunctionCall:
 		// The arguments are the payload the invocation tier exists to leave
 		// behind: whole file bodies and command scripts, none of it words.
@@ -304,14 +304,31 @@ func (d *codexDecoder) absorb(payload jsonl.Value) {
 // codexAuthor attributes a message by its role. developer and system are the
 // prompts the harness sends on the operator's behalf, which is what
 // AuthorSystem means: searchable, never attributed to the human.
-func codexAuthor(role string) schema.Author {
-	switch role {
+func codexAuthor(payload jsonl.Value) schema.Author {
+	switch payload.Get("role").String() {
 	case roleUser:
+		if codexInjected(payload) {
+			return schema.AuthorSystem
+		}
 		return schema.AuthorHuman
 	case roleAssistant:
 		return schema.AuthorAssistant
 	}
 	return schema.AuthorSystem
+}
+
+// codexInjected reports a user-role message the harness wrote: AGENTS.md, the
+// environment block, a skill body. Codex labels each content item with its
+// kind, "user.text" or "user.image" for what was sent. A rollout without the
+// labels (0.72) cannot be told apart this way and stays human.
+func codexInjected(payload jsonl.Value) bool {
+	kinds := payload.Get("internal_chat_message_metadata_passthrough.content_item_kinds").Array()
+	for _, k := range kinds {
+		if s := k.String(); s == "unknown" || strings.HasPrefix(s, "user.") {
+			return false
+		}
+	}
+	return len(kinds) > 0
 }
 
 // codexText is a message payload's readable content. Blocks are addressed by
