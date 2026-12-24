@@ -38,6 +38,9 @@ func (n *names) id(s string) (uint32, string) {
 type voice struct {
 	author schema.Author
 	tier   schema.Tier
+	// subagent is here and not in Record, which stays 80 bytes: an agent's
+	// message can also come into the main session.
+	subagent bool
 }
 
 type voices struct {
@@ -45,16 +48,17 @@ type voices struct {
 	list []voice
 }
 
-func (v *voices) id(author schema.Author, tier schema.Tier) uint32 {
+func (v *voices) id(author schema.Author, tier schema.Tier, subagent bool) uint32 {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	for i, have := range v.list {
-		if have.author == author && have.tier == tier {
+		if have.author == author && have.tier == tier && have.subagent == subagent {
 			return uint32(i)
 		}
 	}
 	v.list = append(v.list, voice{
 		author: schema.Author(strings.Clone(string(author))), tier: schema.Tier(strings.Clone(string(tier))),
+		subagent: subagent,
 	})
 	return uint32(len(v.list) - 1)
 }
@@ -67,10 +71,11 @@ type Interner struct {
 
 	session, repo, branch recent
 
-	author schema.Author
-	tier   schema.Tier
-	voice  uint32
-	spoken bool
+	author   schema.Author
+	tier     schema.Tier
+	subagent bool
+	voice    uint32
+	spoken   bool
 }
 
 // known is a name's number and the set's own copy of it.
@@ -111,7 +116,7 @@ func (in *Interner) pack(r *Record, t *schema.Turn, at int64, m Match) {
 		Session: in.field(&in.session, t.Session),
 		Repo:    in.field(&in.repo, t.Repo),
 		Branch:  in.field(&in.branch, t.Branch),
-		Voice:   in.voiceOf(t.Author, t.Tier),
+		Voice:   in.voiceOf(t.Author, t.Tier, t.Agent != ""),
 		TextLen: uint32(len(t.Text)),
 		Offset:  uint32(m.Offset),
 		Length:  uint32(m.Length),
@@ -136,11 +141,11 @@ func (in *Interner) pack(r *Record, t *schema.Turn, at int64, m Match) {
 	r.stamp = ms
 }
 
-func (in *Interner) voiceOf(a schema.Author, t schema.Tier) uint32 {
-	if in.spoken && in.author == a && in.tier == t {
+func (in *Interner) voiceOf(a schema.Author, t schema.Tier, subagent bool) uint32 {
+	if in.spoken && in.author == a && in.tier == t && in.subagent == subagent {
 		return in.voice
 	}
-	in.voice, in.spoken = in.set.voices.id(a, t), true
+	in.voice, in.spoken, in.subagent = in.set.voices.id(a, t, subagent), true, subagent
 	in.author, in.tier = schema.Author(strings.Clone(string(a))), schema.Tier(strings.Clone(string(t)))
 	return in.voice
 }

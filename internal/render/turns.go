@@ -12,15 +12,16 @@ import (
 // Passage is one matched turn, quoted rather than summarised, stamped with
 // where it came from so a caller can cite it and jump back to it.
 type Passage struct {
-	Session string        `json:"session"`
-	UUID    string        `json:"uuid"`
-	Cite    string        `json:"cite"`
-	TS      string        `json:"ts"`
-	Repo    string        `json:"repo,omitempty"`
-	Branch  string        `json:"branch,omitempty"`
-	Tier    schema.Tier   `json:"tier"`
-	Author  schema.Author `json:"author"`
-	Agent   string        `json:"agent,omitempty"`
+	Session  string        `json:"session"`
+	Provider string        `json:"provider,omitempty"`
+	UUID     string        `json:"uuid"`
+	Cite     string        `json:"cite"`
+	TS       string        `json:"ts"`
+	Repo     string        `json:"repo,omitempty"`
+	Branch   string        `json:"branch,omitempty"`
+	Tier     schema.Tier   `json:"tier"`
+	Author   schema.Author `json:"author"`
+	Agent    string        `json:"agent,omitempty"`
 
 	Occurrences int    `json:"occurrences"`
 	Terms       int    `json:"terms"`
@@ -115,7 +116,7 @@ func (t Turns) Brief() []byte {
 	var b strings.Builder
 	for _, p := range t.Passages {
 		fmt.Fprintf(&b, "%s  %s\n", t.pal.Handle(p.Cite), strings.Join(nonEmpty(
-			Day(parseStamp(p.TS)), p.Repo, p.Branch, p.who()), "  "))
+			p.Provider, Day(parseStamp(p.TS)), p.Repo, p.Branch, p.who()), "  "))
 	}
 	writeLines(&b, t.Coverage.Lines(), t.pal)
 	return []byte(b.String())
@@ -165,7 +166,7 @@ func (t Turns) sessions() int {
 
 func (p Passage) write(b *strings.Builder, pal style.Palette) {
 	fmt.Fprintf(b, "\n%s  %s\n", pal.Handle(p.Cite), strings.Join(nonEmpty(
-		Day(parseStamp(p.TS)), p.Repo, p.Branch, p.who(), pal.Quiet(p.repeat())), "  "))
+		p.Provider, Day(parseStamp(p.TS)), p.Repo, p.Branch, p.who(), pal.Quiet(p.repeat())), "  "))
 	for _, line := range strings.Split(p.Text, "\n") {
 		b.WriteString("    ")
 		b.WriteString(line)
@@ -183,7 +184,7 @@ func (p Passage) write(b *strings.Builder, pal style.Palette) {
 }
 
 func (p Passage) who() string {
-	who := string(p.Author)
+	who := p.Author.Label()
 	if p.Agent != "" {
 		who += "/" + p.Agent
 	}

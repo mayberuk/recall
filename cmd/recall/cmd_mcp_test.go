@@ -352,6 +352,8 @@ func TestMcpRefusesAnUnknownSubcommandAndAnUnknownClient(t *testing.T) {
 		{"unknown client", []string{"config", "emacs"}, `unknown client "emacs"`},
 		{"install unknown client", []string{"install", "emacs"}, `unknown client "emacs"`},
 		{"export with no directory", []string{"export"}, "export needs a directory"},
+		{"serve with an unknown tool", []string{"serve", "--tools", "find,doctor"}, `no tool is called "doctor"`},
+		{"tools named for another sub-command", []string{"config", "cursor", "--tools", "find"}, "--tools belongs to"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, errOut bytes.Buffer
@@ -1308,6 +1310,7 @@ func buildRecallForWireTest(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "recall")
 	cmd := exec.Command("go", "build", "-o", bin, ".")
+	cmd.Env = append(os.Environ(), "HOME="+callerHome)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build -o %s .: %v\n%s", bin, err, out)
 	}

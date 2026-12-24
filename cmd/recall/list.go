@@ -19,7 +19,7 @@ import (
 )
 
 // list is turns without a query: every turn the filters keep, oldest first.
-func (c *turnsCmd) list(out io.Writer, nextPage func(skip int) string) error {
+func (c *turnsCmd) list(out io.Writer, nextPage func(skip int) string) (err error) {
 	g, f := c.g, c.f
 	if f.Session == "" && f.filter.since.IsZero() && f.filter.until.IsZero() {
 		return fperr.New(fperr.ArgError,
@@ -35,6 +35,7 @@ func (c *turnsCmd) list(out io.Writer, nextPage func(skip int) string) error {
 		return err
 	}
 	defer corp.close()
+	defer corp.finish(&err)
 	if err := corp.filterThread(f); err != nil {
 		return err
 	}

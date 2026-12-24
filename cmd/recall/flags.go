@@ -16,9 +16,8 @@ import (
 // refuses rather than truncates, because a truncated answer looks complete.
 const DefaultMaxBytes int64 = 64 << 10
 
-// ProviderAuto is --provider's default: let the run's own environment decide
-// which agent's transcripts to read, the same resolution RECALL_AGENT unset
-// falls back to.
+// ProviderAuto is --provider's default: RECALL_AGENT if it names an agent, else
+// every agent with sessions on this machine.
 const ProviderAuto = "auto"
 
 // Globals are the flags every verb accepts. A verb binds them onto its own
@@ -33,8 +32,7 @@ type Globals struct {
 	Budget int
 
 	// Provider is the CLI's spelling of RECALL_AGENT: auto, an agent name, or
-	// all. Every verb — find, turns, when, show and doctor — reads whatever
-	// it resolves to.
+	// all. Every verb that reads transcripts reads whatever it resolves to.
 	Provider string
 
 	// Color is auto, always or never. Auto means "colour if a terminal is
@@ -69,8 +67,8 @@ func (g *Globals) Bind(fs *flag.FlagSet) {
 	fs.StringVar(&g.Format, "format", g.Format, "text, json or jsonl")
 	fs.IntVar(&g.Budget, "budget", g.Budget, "shape output to roughly this many tokens instead of refusing")
 	fs.StringVar(&g.Provider, "provider", g.Provider,
-		"auto, an agent name, or all — which agent's transcripts every verb reads: find, turns, "+
-			"when, show and doctor all resolve through this")
+		"auto, an agent name, or all — whose transcripts find, turns, when, show and doctor read; "+
+			"auto is every agent with sessions here, unless RECALL_AGENT names one")
 	fs.StringVar(&g.Color, "color", g.Color, "auto, always or never — auto colours a terminal and nothing else")
 }
 

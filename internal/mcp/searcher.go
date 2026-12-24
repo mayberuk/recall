@@ -50,7 +50,7 @@ type SearchArgs struct {
 	Hits  *int   `json:"hits,omitempty" jsonschema:"most matched turns to show per session"`
 	Sort  string `json:"sort,omitempty" jsonschema:"override the verb's order: recent"`
 
-	Author  string `json:"author,omitempty" jsonschema:"only turns by human, assistant, agent or system"`
+	Author  string `json:"author,omitempty" jsonschema:"only turns by human, assistant, agent, system or unknown"`
 	Branch  string `json:"branch,omitempty" jsonschema:"only turns recorded on this git branch"`
 	Agent   string `json:"agent,omitempty" jsonschema:"only turns from a subagent whose name contains this; it narrows turns within the transcripts provider already selected, and is not the provider"`
 	Session string `json:"session,omitempty" jsonschema:"only this session, by id or unique prefix; or a RuCode thread id or link, for all its sessions"`
@@ -65,7 +65,7 @@ type SearchArgs struct {
 	NoUpdate bool `json:"no_update,omitempty" jsonschema:"search the archive as it stands, skipping the refresh from disk"`
 	Budget   int  `json:"budget,omitempty" jsonschema:"shape output to roughly this many tokens instead of refusing; defaults to 4000 when unset"`
 
-	Provider string `json:"provider,omitempty" jsonschema:"auto, an agent name, or all — which agent's transcripts are searched at all; this picks the corpus, where agent filters turns inside it"`
+	Provider string `json:"provider,omitempty" jsonschema:"auto (every agent with sessions here, unless RECALL_AGENT names one), an agent name, or all — which agent's transcripts are searched at all; this picks the corpus, where agent filters turns inside it"`
 }
 
 // FindArgs are the arguments to recall_find.

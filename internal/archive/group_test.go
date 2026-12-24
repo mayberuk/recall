@@ -1,6 +1,7 @@
 package archive
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mayberuk/recall/internal/fperr"
 	"github.com/mayberuk/recall/internal/schema"
 )
 
@@ -488,44 +490,76 @@ func TestGroupUpdateReportsOneResultPerStoreInOrder(t *testing.T) {
 	}
 }
 
-// A store that fails partway through really did update the stores before it,
-// so Update reports those results rather than discarding them along with the
-// error.
-func TestGroupUpdateReturnsResultsGatheredBeforeAFailingStore(t *testing.T) {
+// twoAgents is a group over a one-record claude-code corpus and codexRoot.
+func twoAgents(t *testing.T, codexRoot string) (*Group, string) {
+	t.Helper()
+	withProviders(t,
+		stubbedProvider{agent: schema.AgentClaudeCode, root: oneRecordCorpus(t,
+			"5d0b7c46-8d05-4e93-a712-00000000000a", "5d0b7c46-0000-4000-8000-00000000000a",
+			"2026-08-09T10:00:00.000Z", "first")},
+		stubbedProvider{agent: schema.AgentCodex, root: codexRoot},
+	)
+	dir := t.TempDir()
+	g, err := OpenGroup(Selection{Agents: []schema.Agent{schema.AgentClaudeCode, schema.AgentCodex}},
+		Options{Dir: dir, Resolve: stubResolve})
+	if err != nil {
+		t.Fatalf("OpenGroup: %v", err)
+	}
+	return g, dir
+}
+
+func lockedRoot(t *testing.T) string {
+	t.Helper()
 	if os.Geteuid() == 0 {
 		t.Skip("running as root, which ignores the file mode")
 	}
-	lockedRoot := t.TempDir()
-	locked := filepath.Join(lockedRoot, "-p-locked")
+	root := t.TempDir()
+	locked := filepath.Join(root, "-p-locked")
 	if err := os.MkdirAll(locked, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(locked, "x.jsonl"), []byte("{}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(locked, 0o000); err != nil {
 		t.Fatalf("chmod %s: %v", locked, err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	return root
+}
 
-	withProviders(t,
-		stubbedProvider{agent: schema.AgentClaudeCode, root: oneRecordCorpus(t,
-			"5d0b7c46-8d05-4e93-a712-00000000000a", "5d0b7c46-0000-4000-8000-00000000000a",
-			"2026-08-09T10:00:00.000Z", "first")},
-		stubbedProvider{agent: schema.AgentCodex, root: lockedRoot},
-	)
-	g, err := OpenGroup(Selection{Agents: []schema.Agent{schema.AgentClaudeCode, schema.AgentCodex}},
-		Options{Dir: t.TempDir(), Resolve: stubResolve})
+func TestAStoreThatCannotBeReadIsSetAsideAndTheOthersUpdate(t *testing.T) {
+	g, _ := twoAgents(t, lockedRoot(t))
+	res, err := g.Update()
 	if err != nil {
-		t.Fatalf("OpenGroup: %v", err)
+		t.Fatalf("Update: %v", err)
 	}
+	if len(res.Stores) != 1 || res.Coverage.Turns != 1 {
+		t.Errorf("got %d results covering %d turns, want the claude-code store's one", len(res.Stores), res.Coverage.Turns)
+	}
+	failed := g.Failed()
+	if len(failed) != 1 || failed[0].Agent != schema.AgentCodex || !g.Lost(schema.AgentCodex) || g.Lost(schema.AgentClaudeCode) {
+		t.Errorf("Failed() = %v, want codex alone, set aside whole", failed)
+	}
+}
+
+// A write that failed is not a corpus that cannot be read, so it still ends the
+// run, with what was updated before it.
+func TestGroupUpdateReturnsResultsGatheredBeforeAFailedWrite(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root, which ignores the file mode")
+	}
+	g, dir := twoAgents(t, t.TempDir())
+	codex := filepath.Join(dir, "agents", "codex")
+	if err := os.Chmod(codex, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(codex, 0o755) })
 
 	res, err := g.Update()
-	if err == nil {
-		t.Fatal("Group.Update succeeded even though the second store's root cannot be walked")
+	var fe *fperr.Error
+	if !errors.As(err, &fe) || fe.Code != fperr.AtomicWriteFailed {
+		t.Fatalf("Update returned %v, want atomic_write_failed", err)
 	}
-	if len(res.Stores) != 1 {
-		t.Fatalf("Group.Update returned %d results, want the 1 result from the store that updated before the failure", len(res.Stores))
+	if len(res.Stores) != 1 || len(g.Failed()) != 0 {
+		t.Errorf("got %d results and %v set aside, want the 1 updated store and none", len(res.Stores), g.Failed())
 	}
 }
 

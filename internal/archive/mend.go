@@ -224,7 +224,9 @@ func (m *mender) turn(p int, due bool) (end, past int, ok bool) {
 	return p, past, true
 }
 
-var authors = []schema.Author{schema.AuthorHuman, schema.AuthorAssistant, schema.AuthorAgent, schema.AuthorSystem}
+var authors = []schema.Author{
+	schema.AuthorHuman, schema.AuthorAssistant, schema.AuthorAgent, schema.AuthorSystem, schema.AuthorUnknown,
+}
 
 func printable(s string) bool { return !strings.ContainsFunc(s, unicode.IsControl) }
 

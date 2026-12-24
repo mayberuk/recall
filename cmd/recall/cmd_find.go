@@ -40,7 +40,7 @@ func init() {
 		"recall find wallet --ids | head -1 | xargs recall show")
 }
 
-func find(args []string, out, errOut io.Writer) error {
+func find(args []string, out, errOut io.Writer) (err error) {
 	c := newFindCmd()
 	g, f := c.g, c.f
 	words, err := parseArgs(c.fs, args)
@@ -68,6 +68,7 @@ func find(args []string, out, errOut io.Writer) error {
 	}
 
 	defer corp.close()
+	defer corp.finish(&err)
 
 	s, err := corp.search(q, f, rank.Concentration)
 	if err != nil {

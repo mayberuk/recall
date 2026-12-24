@@ -15,8 +15,8 @@ same page the `recall_guide` MCP tool returns.
 
 ```console
 $ recall guide
-recall — what was said in any past session of the selected agent, on this machine.
-One query reaches every checkout of a repo, not just the one you are standing in.
+recall — what was said in any past coding-agent session on this machine.
+One query reaches every agent and every checkout of a repo.
 
 WHICH COMMAND
   which session was that          recall find <query>
@@ -24,6 +24,7 @@ WHICH COMMAND
                                   recall show <session> <q>   that session, in context
   what did I type                 recall turns --session <id> --mine
   when did this come up           recall when <query>
+  where did that session stand    recall recap [session]   (spends model tokens)
   have I hit this before          recall find <query> --all
   is the archive healthy          recall doctor
 
@@ -50,16 +51,18 @@ WHAT IS SEARCHED, AND WHAT IS NOT
   searched with --results; tool command lines with --tools, where a call that
   merely searched ranks lower.
   Only the repo you are in, across all its checkouts. --all reaches the machine.
-  Your own session and recall's own past output are excluded, because both
-  answer the question with itself. --include-self and --include-recall undo that.
-  Every one of these narrowings is printed in the ── footer. If the footer does
-  not mention it, it did not happen.
-  Both numbers in "N sessions · M searched" are within the scope you asked for,
-  so they change with --all, --repo and --session. They are not corpus totals.
+  Every agent's sessions; --provider or RECALL_AGENT narrows to one.
+  Your own session and recall's own past output are excluded;
+  --include-self and --include-recall undo that.
+  Every narrowing but repo scope is in the ── footer; if the footer does not
+  mention it, it did not happen.
+  "N sessions · M searched" counts within your scope (--all, --repo,
+  --session), not the whole corpus.
 
 NARROWING
   --since 2w --until 3d      also 12h, 45min, 2026-08-01, 2026-08-01T09:30 (UTC)
-  --author human|assistant|agent|system     --mine = human; not RuCode sends yet
+  --author human|assistant|agent|system|unknown     --mine is --author human
+  unknown: sender not recorded (RuCode). --mine leaves it out and says so.
   --branch <name>   --agent <name>   --session <id>   --repo <name>
 
 CONTEXT COST

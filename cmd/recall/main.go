@@ -183,7 +183,7 @@ func printVersion(w io.Writer) {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintln(w, "recall — search past sessions of the selected agent, across this whole machine")
+	fmt.Fprintln(w, "recall — search past sessions of every coding agent, across this whole machine")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Usage: recall <verb> [flags]")
 	fmt.Fprintln(w, "")

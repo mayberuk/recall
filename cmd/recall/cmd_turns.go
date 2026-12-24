@@ -60,7 +60,7 @@ func turns(args []string, out io.Writer) error { return turnsPaged(args, out, ni
 
 // turnsPaged is turns with the caller's own wording for a listing's next page;
 // nil names the CLI command.
-func turnsPaged(args []string, out io.Writer, nextPage func(c *turnsCmd, skip int) string) error {
+func turnsPaged(args []string, out io.Writer, nextPage func(c *turnsCmd, skip int) string) (err error) {
 	c := newTurnsCmd()
 	g, f := c.g, c.f
 	words, err := parseArgs(c.fs, args)
@@ -97,6 +97,7 @@ func turnsPaged(args []string, out io.Writer, nextPage func(c *turnsCmd, skip in
 	}
 
 	defer corp.close()
+	defer corp.finish(&err)
 
 	s, err := corp.search(q, f, rank.Concentration)
 	if err != nil {
@@ -129,7 +130,9 @@ func turnsPaged(args []string, out io.Writer, nextPage func(c *turnsCmd, skip in
 			if err != nil {
 				return nil, err
 			}
-			view.Passages = append(view.Passages, passageOf(t, p, chars))
+			psg := passageOf(t, p, chars)
+			psg.Provider = corp.providerOf(t.Origin)
+			view.Passages = append(view.Passages, psg)
 		}
 		if len(view.Passages) == 0 {
 			if view.Elsewhere, view.Terms, err = corp.elsewhere(q, f, s.scope); err != nil {

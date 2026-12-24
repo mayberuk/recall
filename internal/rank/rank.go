@@ -172,7 +172,7 @@ func (r *ranker) rank(refs []hit.Ref) {
 		}
 		s.HitCount += n
 		author, tier := r.who.authorOf[h.Voice], r.who.tierOf[h.Voice]
-		if r.who.authors[author] == schema.AuthorAgent {
+		if r.who.subagent[h.Voice] {
 			s.AgentHits += n
 		}
 		r.repo.add(h.Repo, n)

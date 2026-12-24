@@ -41,6 +41,7 @@ func (s *sandbox) env() map[string]string {
 		"RECALL_HOME":         s.Archive,
 		"CLAUDE_PROJECTS_DIR": s.Corpus,
 		"XDG_DATA_HOME":       filepath.Join(s.Root, "xdg-data"),
+		"CODEX_HOME":          filepath.Join(s.Root, "codex"),
 		// The spike found this machine's FZF_DEFAULT_OPTS injects a bat-based --preview that
 		// hijacks any fzf invocation that does not clear it.
 		"FZF_DEFAULT_OPTS": "",

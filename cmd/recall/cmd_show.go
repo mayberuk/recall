@@ -59,7 +59,7 @@ func init() {
 		"recall show 5fd86b00 --turn a1db2039 --chars 2000")
 }
 
-func show(args []string, out io.Writer) error {
+func show(args []string, out io.Writer) (err error) {
 	cmd := newShowCmd()
 	fs, g := cmd.fs, cmd.g
 	words, err := parseArgs(fs, args)
@@ -88,6 +88,7 @@ func show(args []string, out io.Writer) error {
 		return err
 	}
 	defer c.close()
+	defer c.finish(&err)
 	found, err := c.lookupSession(words[0])
 	if err != nil {
 		return err
@@ -118,6 +119,7 @@ func show(args []string, out io.Writer) error {
 		Full:    full,
 	}
 	if len(ordered) > 0 {
+		view.Provider = c.providerOf(ordered[0].Origin)
 		view.Repo = displayRepo(ordered[0].Repo)
 		view.Branch = ordered[0].Branch
 	}

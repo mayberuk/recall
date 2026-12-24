@@ -87,6 +87,7 @@ type speakers struct {
 	tiers    []schema.Tier
 	authorOf []uint32
 	tierOf   []uint32
+	subagent []bool
 }
 
 func speakersOf(set *hit.Set) speakers {
@@ -97,6 +98,7 @@ func speakersOf(set *hit.Set) speakers {
 		s.authors, a = numbered(s.authors, author)
 		s.tiers, t = numbered(s.tiers, tier)
 		s.authorOf, s.tierOf = append(s.authorOf, a), append(s.tierOf, t)
+		s.subagent = append(s.subagent, set.Subagent(uint32(v)))
 	}
 	return s
 }

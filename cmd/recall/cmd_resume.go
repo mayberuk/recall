@@ -42,7 +42,7 @@ func init() {
 		`eval "$(recall resume 5fd86b00)"`)
 }
 
-func resume(args []string, out, errw io.Writer) error {
+func resume(args []string, out, errw io.Writer) (err error) {
 	cmd := newResumeCmd()
 	fs, g := cmd.fs, cmd.g
 	words, err := parseArgs(fs, args)
@@ -61,6 +61,7 @@ func resume(args []string, out, errw io.Writer) error {
 		return err
 	}
 	defer c.close()
+	defer c.finish(&err)
 	found, err := c.lookupSession(words[0])
 	if err != nil {
 		return err

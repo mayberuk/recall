@@ -96,6 +96,7 @@ func (g Generated) Env(archiveDir string) []string {
 		"RECALL_HOME="+archiveDir,
 		"XDG_DATA_HOME=",
 		"CLAUDE_PROJECTS_DIR=",
+		"CODEX_HOME=",
 		"CLAUDE_CODE_SESSION_ID=",
 		"NO_COLOR=1",
 		// Pinned rather than left to the ambient environment: a run started from

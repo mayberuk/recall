@@ -405,3 +405,27 @@ func TestAFileWithControlCharactersInItsIdsIsDamaged(t *testing.T) {
 		*field = was
 	}
 }
+
+// A turn next to damage is found by searching, which believes only an author
+// this build writes.
+func TestATurnOfEveryAuthorIsFoundAgainPastDamage(t *testing.T) {
+	for _, author := range authorCodes[1:] {
+		turns := strayTurns(rand.New(rand.NewPCG(9, 9)), 3)
+		for i := range turns {
+			turns[i].Session, turns[i].UUID = "5d0b7c46-8d05-4e93-a712-000000000001", fmt.Sprintf("8c1f7a52-1f5e-4a83-9d20-%012d", i)
+			turns[i].TS, turns[i].Tier, turns[i].Author, turns[i].Text = "2026-08-09T10:00:00.000Z", schema.TierConversation, author, "said"
+		}
+		blob := []byte{0}
+		var at []int
+		for i := range turns {
+			at = append(at, len(blob))
+			blob = appendEntry(blob, &turns[i])
+		}
+		for i := at[0]; i < at[1]; i++ {
+			blob[i] = 0xff
+		}
+		if got := mended(t, blob, 1); !slices.Equal(got, turns[1:]) {
+			t.Errorf("author %s: %d turns found past the damage, want the 2 there, or not the same ones", author, len(got))
+		}
+	}
+}

@@ -28,6 +28,8 @@ const (
 	codexMessage            = "message"
 	codexFunctionCall       = "function_call"
 	codexFunctionCallOutput = "function_call_output"
+	codexCustomToolCall     = "custom_tool_call"
+	codexCustomToolOutput   = "custom_tool_call_output"
 	codexReasoning          = "reasoning"
 )
 
@@ -197,6 +199,7 @@ type codexDecoder struct {
 	cwd      string
 	branch   string
 	nickname string
+	rucode   bool
 }
 
 // codexPart is the one turn a record yields, empty text meaning none.
@@ -240,13 +243,15 @@ func (d *codexDecoder) responseItem(payload jsonl.Value) codexPart {
 	typ := payload.Get("type").String()
 	switch typ {
 	case codexMessage:
-		return codexPart{schema.TierConversation, codexAuthor(payload.Get("role").String()), codexText(payload)}
-	case codexFunctionCall:
+		return codexPart{schema.TierConversation, codexAuthor(payload), codexText(payload)}
+	case codexFunctionCall, codexCustomToolCall:
 		// The arguments are the payload the invocation tier exists to leave
 		// behind: whole file bodies and command scripts, none of it words.
 		return codexPart{schema.TierInvocation, schema.AuthorAssistant, codexSignature(payload)}
 	case codexFunctionCallOutput:
 		return codexPart{schema.TierResult, schema.AuthorSystem, payload.Get("output").String()}
+	case codexCustomToolOutput:
+		return codexPart{schema.TierResult, schema.AuthorSystem, codexCustomOutput(payload)}
 	case codexReasoning:
 		// encrypted_content is the model's thinking and is not readable, and
 		// the summary beside it is empty, so there is nothing to search.
@@ -265,6 +270,10 @@ func (d *codexDecoder) turn(rec jsonl.Record, p codexPart) ([]schema.Turn, bool)
 		return nil, false
 	}
 	author := p.author
+	// RuCode delivers a user message to Codex with no sender, as to Claude Code.
+	if d.rucode && author == schema.AuthorHuman {
+		author = rucodeSender(p.text)
+	}
 	if d.nickname != "" {
 		author = schema.AuthorAgent
 	}
@@ -299,19 +308,39 @@ func (d *codexDecoder) absorb(payload jsonl.Value) {
 	if nickname := payload.Get("agent_nickname").String(); nickname != "" {
 		d.nickname = nickname
 	}
+	if rucodeOriginator(payload.Get("originator").String()) {
+		d.rucode = true
+	}
 }
 
 // codexAuthor attributes a message by its role. developer and system are the
 // prompts the harness sends on the operator's behalf, which is what
 // AuthorSystem means: searchable, never attributed to the human.
-func codexAuthor(role string) schema.Author {
-	switch role {
+func codexAuthor(payload jsonl.Value) schema.Author {
+	switch payload.Get("role").String() {
 	case roleUser:
+		if codexInjected(payload) {
+			return schema.AuthorSystem
+		}
 		return schema.AuthorHuman
 	case roleAssistant:
 		return schema.AuthorAssistant
 	}
 	return schema.AuthorSystem
+}
+
+// codexInjected reports a user-role message the harness wrote: AGENTS.md, the
+// environment block, a skill body. Codex labels each content item with its
+// kind, "user.text" or "user.image" for what was sent. A rollout without the
+// labels (0.72) cannot be told apart this way and stays human.
+func codexInjected(payload jsonl.Value) bool {
+	kinds := payload.Get("internal_chat_message_metadata_passthrough.content_item_kinds").Array()
+	for _, k := range kinds {
+		if s := k.String(); s == "unknown" || strings.HasPrefix(s, "user.") {
+			return false
+		}
+	}
+	return len(kinds) > 0
 }
 
 // codexText is a message payload's readable content. Blocks are addressed by
@@ -331,8 +360,24 @@ func codexText(payload jsonl.Value) string {
 	return strings.Join(texts, "\n\n")
 }
 
+// codexCustomOutput is a custom tool's output: a string, or content blocks
+// whose images carry no text.
+func codexCustomOutput(payload jsonl.Value) string {
+	out := payload.Get("output")
+	if !out.IsArray() {
+		return out.String()
+	}
+	var texts []string
+	for _, b := range out.Array() {
+		if t := b.Get("text").String(); t != "" {
+			texts = append(texts, t)
+		}
+	}
+	return strings.Join(texts, "\n\n")
+}
+
 // codexSignature identifies a tool call without its arguments: the name, and
-// the call_id its separate function_call_output record carries back.
+// the call_id its separate output record carries back.
 func codexSignature(payload jsonl.Value) string {
 	name := payload.Get("name").String()
 	if id := payload.Get("call_id").String(); id != "" && name != "" {

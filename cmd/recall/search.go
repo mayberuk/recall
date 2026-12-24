@@ -1,11 +1,13 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"math"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -84,7 +86,7 @@ func (s *searchFlags) bindFor(fs *flag.FlagSet, unit, ids string) {
 	fs.IntVar(&s.Hits, "hits", s.Hits, "most matched turns to show per session")
 	fs.StringVar(&s.Sort, "sort", s.Sort, "override the verb's order: recent")
 	fs.BoolVar(&s.NoUpdate, "no-update", s.NoUpdate, "search the archive as it stands, skipping the refresh from disk")
-	fs.StringVar(&s.Author, "author", s.Author, "only turns by human, assistant, agent or system")
+	fs.StringVar(&s.Author, "author", s.Author, "only turns by human, assistant, agent, system or unknown")
 	fs.StringVar(&s.Branch, "branch", s.Branch, "only turns recorded on this git branch")
 	fs.StringVar(&s.Agent, "agent", s.Agent, "only turns from a subagent whose name contains this")
 	fs.StringVar(&s.Session, "session", s.Session, "only this session, by id or unique prefix; or a RuCode thread id or link, for all its sessions")
@@ -143,9 +145,9 @@ func (s *searchFlags) buildFilter(now time.Time) error {
 	// Naming a session outranks the default exclusion of it: asking for your own
 	// session by id is unambiguous, and silently returning nothing for it would
 	// be the worst kind of narrowing.
-	self := callingSession(s.IncludeSelf)
-	if s.Session != "" && strings.HasPrefix(self, s.Session) {
-		self = ""
+	selves := callingSessions(s.IncludeSelf)
+	if s.Session != "" {
+		selves = slices.DeleteFunc(selves, func(id string) bool { return strings.HasPrefix(id, s.Session) })
 	}
 	s.filter = filter{
 		author:     author,
@@ -155,20 +157,29 @@ func (s *searchFlags) buildFilter(now time.Time) error {
 		session:    s.Session,
 		since:      since,
 		until:      until,
-		self:       self,
+		selves:     selves,
 		dropRecall: !s.IncludeRecall,
 	}
 	return nil
 }
 
-// callingSession is the session running the command, which Claude Code puts in
-// the environment. Excluding it is exact rather than heuristic because of that;
-// outside Claude Code the variable is unset and nothing is excluded.
-func callingSession(include bool) string {
+// callerEnv are the variables the agents set to their own session id.
+var callerEnv = []string{"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID"}
+
+// callingSessions is every session id the caller's environment names. A Codex
+// process started from a Claude Code one inherits both ids, so one is not enough
+// to leave the caller out.
+func callingSessions(include bool) []string {
 	if include {
-		return ""
+		return nil
 	}
-	return os.Getenv("CLAUDE_CODE_SESSION_ID")
+	var ids []string
+	for _, k := range callerEnv {
+		if v := os.Getenv(k); v != "" && !slices.Contains(ids, v) {
+			ids = append(ids, v)
+		}
+	}
+	return ids
 }
 
 // parseArgs parses flags that appear after the query as well as before it.
@@ -218,6 +229,10 @@ type corpus struct {
 	// remote changed in between would filter for a repo whose blocks were never
 	// read.
 	scope *render.Scope
+
+	// agents are the stores this run reads. leftOut have sessions here that a
+	// narrowing skipped, and unbuilt have no archive to read under --no-update.
+	agents, leftOut, unbuilt []schema.Agent
 
 	tiers     []schema.Tier
 	unknown   []string
@@ -283,7 +298,7 @@ type elsewhereHit struct {
 	terms []render.Term
 }
 
-// openCorpus resolves which agent's transcripts this run reads, opens a store
+// openCorpus resolves which agents' transcripts this run reads, opens a store
 // for each and in it only the tiers about to be searched — the conversation
 // tier alone is 51 MB of the archive's 261 MB, and reading the rest is the
 // whole difference between a 14 ms query and a 2.3 s one. The caller closes it.
@@ -306,32 +321,29 @@ func openCorpus(noUpdate bool, tiers []schema.Tier, sc *render.Scope) (*corpus, 
 	if err != nil {
 		return nil, err
 	}
-	if sel.Fallback {
-		fmt.Fprintf(os.Stderr, "recall: %s\n", sel.Reason)
-	}
 	group, err := archive.OpenGroup(sel, archive.Options{Resolve: repo.New().Repo})
 	if err != nil {
 		return nil, err
 	}
-	c := &corpus{group: group, tiers: tiers, startedAt: startedAt, scope: sc}
-	// The cold build takes a second or two and used to be silent, which reads
-	// as a hang to a caller that has never run the tool before. It is announced
-	// before the work, not after it.
-	if !noUpdate && group.WrittenAt().IsZero() {
-		fmt.Fprintln(os.Stderr, "recall: building the archive from the whole session store — this happens once and takes a second or two")
+	c := &corpus{group: group, tiers: tiers, startedAt: startedAt, scope: sc, agents: sel.Agents, leftOut: sel.Skipped}
+	if !noUpdate {
+		announceSlowUpdate(os.Stderr, group)
 	}
 	if noUpdate {
 		cov, err := group.Coverage()
 		if err != nil {
-			return nil, fperr.New(fperr.BadArchive,
-				"there is no archive to search yet; run the same command without --no-update to build one")
+			if len(group.Failed()) == 0 && len(group.Unbuilt()) == len(group.Stores()) {
+				return nil, fperr.New(fperr.BadArchive,
+					"there is no archive to search yet; run the same command without --no-update to build one")
+			}
+			return nil, err
 		}
-		c.coverage = cov
-		c.refreshedAgo = ago(time.Since(group.WrittenAt()))
+		c.coverage, c.unbuilt = cov, group.Unbuilt()
+		c.refreshedAgo = ago(time.Since(oldestWrite(group)))
 	} else {
 		res, err := group.Update()
 		if err != nil {
-			return nil, err
+			return nil, stillSearchable(err, group)
 		}
 		c.coverage, c.refreshed = res.Coverage, true
 		c.refreshedAgo = "just now"
@@ -357,6 +369,75 @@ func openCorpus(noUpdate bool, tiers []schema.Tier, sc *render.Scope) (*corpus, 
 	return c, nil
 }
 
+// stillSearchable adds, to a failure to write, the way to search without
+// writing.
+func stillSearchable(err error, group *archive.Group) error {
+	var fe *fperr.Error
+	if !errors.As(err, &fe) || fe.Code != fperr.AtomicWriteFailed || len(group.Unbuilt()) == len(group.Stores()) {
+		return err
+	}
+	out := *fe
+	out.Msg += " — --no-update still searches what is archived"
+	return &out
+}
+
+const rereadNotice = "recall: reading the transcripts still on disk once more, because this version keeps more messages and names senders differently — this run takes longer than usual"
+
+// announceSlowUpdate says why a run is about to take longer. It runs before the
+// work: a silent build reads as a hang.
+func announceSlowUpdate(w io.Writer, group *archive.Group) {
+	switch unbuilt := group.Unbuilt(); {
+	case group.Stale():
+		fmt.Fprintln(w, rereadNotice)
+	case len(unbuilt) == len(group.Stores()):
+		fmt.Fprintln(w, "recall: building the archive from the whole session store — this happens once and takes a second or two")
+	case len(unbuilt) > 0:
+		fmt.Fprintf(w, "recall: building the %s archive from its whole session store — this happens once and takes a second or two\n", agentList(unbuilt))
+	}
+}
+
+// oldestWrite is the earliest write among the stores that have an archive.
+func oldestWrite(group *archive.Group) time.Time {
+	var out time.Time
+	for _, s := range group.Stores() {
+		if at := s.WrittenAt(); !at.IsZero() && (out.IsZero() || at.Before(out)) {
+			out = at
+		}
+	}
+	return out
+}
+
+func agentList(agents []schema.Agent) string {
+	names := make([]string, len(agents))
+	for i, a := range agents {
+		names[i] = string(a)
+	}
+	return strings.Join(names, ", ")
+}
+
+// providerOf names the agent a result came from, or nothing when only one was
+// searched.
+func (c *corpus) providerOf(origin schema.Agent) string {
+	if len(c.agents) < 2 {
+		return ""
+	}
+	return string(origin)
+}
+
+// agentNotes are the footer lines for agents this run did not read.
+func (c *corpus) agentNotes() []string {
+	out := c.failureNotes()
+	if len(c.leftOut) > 0 {
+		out = append(out, fmt.Sprintf("narrowed to %s — %s sessions were NOT searched (--provider all)",
+			agentList(c.agents), agentList(c.leftOut)))
+	}
+	if len(c.unbuilt) > 0 {
+		out = append(out, fmt.Sprintf("%s has no archive yet and was NOT searched (run without --no-update)",
+			agentList(c.unbuilt)))
+	}
+	return out
+}
+
 // turnReader is the open archive a corpus reads its printed turns back from.
 type turnReader interface {
 	Turn(at int64, textLen int) (schema.Turn, error)
@@ -368,6 +449,38 @@ type turnReader interface {
 	// negative, so the coverage line says so.
 	Unknown() []string
 	Close() error
+}
+
+// failureNotes name the agents that could not be read, and why.
+func (c *corpus) failureNotes() []string {
+	if c.group == nil {
+		return nil
+	}
+	var out []string
+	for _, f := range c.group.Failed() {
+		how := "NOT all searched"
+		if c.group.Lost(f.Agent) {
+			how = "NOT searched"
+		}
+		out = append(out, fmt.Sprintf("%s sessions were %s — %v", f.Agent, how, f.Err))
+	}
+	return out
+}
+
+// finish runs on a command's way out. It names on stderr the agents that could
+// not be read, and does not let "nothing found" stand for them.
+func (c *corpus) finish(err *error) {
+	notes := c.failureNotes()
+	if len(notes) == 0 {
+		return
+	}
+	for _, n := range notes {
+		fmt.Fprintln(os.Stderr, "recall: "+n)
+	}
+	var fe *fperr.Error
+	if errors.As(*err, &fe) && (fe.Code == fperr.NoHits || fe.Code == fperr.NotFound) {
+		*err = c.group.Failed()[0].Err
+	}
 }
 
 // close lets go of the archive's files. The turns already read stay valid.
@@ -639,7 +752,7 @@ func elapsedMS(startedAt time.Time) float64 {
 }
 
 func (c *corpus) notes(f *searchFlags, skipped drops) []string {
-	var out []string
+	out := c.agentNotes()
 	if f != nil {
 		out = append(out, skipped.narrowings()...)
 	}
@@ -708,6 +821,16 @@ func (c *corpus) sessionViews(sessions []rank.Session, limit, perSession int) ([
 				return nil, nil, err
 			}
 			view.Shown = append(view.Shown, hitView(t, m))
+			view.Provider = c.providerOf(t.Origin)
+		}
+		if len(matched) == 0 && len(c.agents) > 1 {
+			for _, m := range s.Best(1) {
+				t, err := c.view.Turn(m.At, m.TextLen)
+				if err != nil {
+					return nil, nil, err
+				}
+				view.Provider = c.providerOf(t.Origin)
+			}
 		}
 		out = append(out, view)
 	}

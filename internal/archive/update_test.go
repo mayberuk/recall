@@ -807,7 +807,7 @@ func TestArchiveIntactDetectsACursorChangedBehindItsChecksum(t *testing.T) {
 // emptyIntake is what a first build commits from before it has read anything.
 func emptyIntake(t *testing.T, s *Store) *intakeOf {
 	t.Helper()
-	st, _, err := s.loadHeld(meta{}, true)
+	st, _, err := s.loadHeld(meta{}, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -357,9 +357,7 @@ func (c *corpus) filterThread(f *searchFlags) error {
 	}
 	// Naming your own thread outranks the default exclusion, as naming your own
 	// session does.
-	if f.filter.sessions[f.filter.self] {
-		f.filter.self = ""
-	}
+	f.filter.selves = slices.DeleteFunc(f.filter.selves, func(id string) bool { return f.filter.sessions[id] })
 	c.threadNote = fmt.Sprintf("RuCode thread %s: --session matches its %d archived sessions%s",
 		t.id, len(t.held), t.absent())
 	return nil

@@ -24,12 +24,6 @@ const (
 	absentSession = "07777777-7777-4777-8777-777777777777"
 )
 
-// No test finds the host's t3: one that needs a t3 installs a fake.
-func TestMain(m *testing.M) {
-	findT3 = func() (string, bool) { return "", false }
-	os.Exit(m.Run())
-}
-
 // searchForT3 turns the real lookup on for one test, which must control PATH
 // or HOME so that only its own fake can be found.
 func searchForT3(t *testing.T) {

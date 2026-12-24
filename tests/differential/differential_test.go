@@ -88,12 +88,6 @@ var expectedDeltas = []struct {
 }{
 	{
 		name:   "guide",
-		from:   "  --author human|assistant|agent|system     --mine is --author human\n",
-		to:     "  --author human|assistant|agent|system     --mine = human; not RuCode sends yet\n",
-		reason: "--mine does not cover messages sent through RuCode, and the guide must not imply it.",
-	},
-	{
-		name:   "guide",
 		from:   "  --since 2w --until 3d      also 12h, 2026-08-01\n",
 		to:     "  --since 2w --until 3d      also 12h, 45min, 2026-08-01, 2026-08-01T09:30 (UTC)\n",
 		reason: "--since and --until take minutes and a time of day.",
@@ -198,6 +192,40 @@ var expectedDeltas = []struct {
 			"had to be corrected rather than extended, and near-neighbor correction and the " +
 			"synonym table are described in the same breath because they answer the same " +
 			"question about what a query reaches.",
+	},
+	{
+		name: "guide",
+		from: "recall — what was said in any past session of the selected agent, on this machine.\n" +
+			"One query reaches every checkout of a repo, not just the one you are standing in.\n",
+		to: "recall — what was said in any past coding-agent session on this machine.\n" +
+			"One query reaches every agent and every checkout of a repo.\n",
+		reason: "a default search now reads every agent's sessions, so the banner no longer says it reads the selected one.",
+	},
+	{
+		name: "guide",
+		from: "  Only the repo you are in, across all its checkouts. --all reaches the machine.\n" +
+			"  Your own session and recall's own past output are excluded, because both\n" +
+			"  answer the question with itself. --include-self and --include-recall undo that.\n" +
+			"  Every one of these narrowings is printed in the ── footer. If the footer does\n" +
+			"  not mention it, it did not happen.\n" +
+			"  Both numbers in \"N sessions · M searched\" are within the scope you asked for,\n" +
+			"  so they change with --all, --repo and --session. They are not corpus totals.\n",
+		to: "  Only the repo you are in, across all its checkouts. --all reaches the machine.\n" +
+			"  Every agent's sessions; --provider or RECALL_AGENT narrows to one.\n" +
+			"  Your own session and recall's own past output are excluded;\n" +
+			"  --include-self and --include-recall undo that.\n" +
+			"  Every narrowing but repo scope is in the ── footer; if the footer does not\n" +
+			"  mention it, it did not happen.\n" +
+			"  \"N sessions · M searched\" counts within your scope (--all, --repo,\n" +
+			"  --session), not the whole corpus.\n",
+		reason: "which agents are read is a narrowing a caller has to know about, and the old promise that every narrowing is printed was not true of the repo scope.",
+	},
+	{
+		name: "guide",
+		from: "  --author human|assistant|agent|system     --mine is --author human\n",
+		to: "  --author human|assistant|agent|system|unknown     --mine is --author human\n" +
+			"  unknown: sender not recorded (RuCode). --mine leaves it out and says so.\n",
+		reason: "unknown is a new author, and --mine leaves it out.",
 	},
 }
 
@@ -659,7 +687,10 @@ func (p *pair) runWith(t *testing.T, binary, archive, dir string, args []string,
 		"RECALL_HOME="+archive,
 		"XDG_DATA_HOME=",
 		"CLAUDE_PROJECTS_DIR=",
+		"CODEX_HOME=",
 		"CLAUDE_CODE_SESSION_ID=",
+		"CODEX_THREAD_ID=",
+		"CODEX_SESSION_ID=",
 		"NO_COLOR=1",
 		"TERM=dumb",
 		"COLUMNS=100",
@@ -851,7 +882,7 @@ func build() (*pair, string, error) {
 		cmd.Dir = corpus.Plants[0].Cwd
 		cmd.Env = append(os.Environ(),
 			"HOME="+p.home, "RECALL_HOME="+w.archive,
-			"XDG_DATA_HOME=", "CLAUDE_PROJECTS_DIR=", "CLAUDE_CODE_SESSION_ID=", "NO_COLOR=1",
+			"XDG_DATA_HOME=", "CLAUDE_PROJECTS_DIR=", "CODEX_HOME=", "CLAUDE_CODE_SESSION_ID=", "NO_COLOR=1",
 			"RECALL_AGENT=claude-code", "TZ=UTC")
 		// Exit 1 is a clean miss, which is the expected answer here.
 		if out, err := cmd.CombinedOutput(); err != nil {

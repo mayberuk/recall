@@ -44,15 +44,17 @@ func TestRankFoldsSubagentHitsIntoTheParentSession(t *testing.T) {
 
 	got := rankHits([]schema.Hit{
 		hit(parent.Session, parent.UUID, text(parent.Token)),
-		hit(sub.Session, sub.UUID, text(sub.Token), author(schema.AuthorAgent)),
+		hit(sub.Session, sub.UUID, text(sub.Token), author(schema.AuthorAgent), subagent("a1")),
+		// Another agent writing to the session is not one of its subagents.
+		hit(parent.Session, "peer", text(parent.Token), author(schema.AuthorAgent)),
 	}, map[string]int{parent.Session: 40}, rank.Concentration)
 
 	if len(got.Sessions) != 1 {
 		t.Fatalf("got %d results, want 1 — a subagent hit is not a separate result", len(got.Sessions))
 	}
 	s := got.Sessions[0]
-	if s.HitCount != 2 || s.AgentHits != 1 {
-		t.Fatalf("session %s has %d hits / %d agent-authored, want 2 / 1", s.ID, s.HitCount, s.AgentHits)
+	if s.HitCount != 3 || s.AgentHits != 1 {
+		t.Fatalf("session %s has %d hits / %d from subagents, want 3 / 1", s.ID, s.HitCount, s.AgentHits)
 	}
 }
 

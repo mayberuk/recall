@@ -138,6 +138,12 @@ func agreesWithAccessors(t *testing.T, where string, rec Record) {
 	if h.IsSidechain != rec.IsSidechain() {
 		t.Fatalf("%s: isSidechain=%v, the accessor says %v", where, h.IsSidechain, rec.IsSidechain())
 	}
+	if want := rec.Get("entrypoint").String(); h.Entrypoint != want {
+		t.Fatalf("%s: entrypoint = %q, the accessor says %q", where, h.Entrypoint, want)
+	}
+	if want := rec.Get("isMeta").Bool(); h.IsMeta != want {
+		t.Fatalf("%s: isMeta=%v, the accessor says %v", where, h.IsMeta, want)
+	}
 }
 
 // isSidechain leads the author rule, and the corpus encodes it as a JSON boolean
@@ -263,5 +269,20 @@ func TestObserveAndObserveTypeAgree(t *testing.T) {
 	}
 	if viaRecord.Untyped != 1 {
 		t.Errorf("untyped %d, want 1", viaRecord.Untyped)
+	}
+}
+
+func TestHeaderReadsTheEntrypointAndMetaFlag(t *testing.T) {
+	for _, line := range []string{
+		`{"entrypoint":"t3-code","isMeta":true}`,
+		`{"entrypoint":"cli","isMeta":false}`,
+		`{"isMeta":"true","message":{"entrypoint":"nested"}}`,
+		`{}`,
+	} {
+		agreesWithAccessors(t, line, parse(t, line))
+	}
+	h := parse(t, `{"entrypoint":"t3-code","isMeta":true}`).Header()
+	if h.Entrypoint != "t3-code" || !h.IsMeta {
+		t.Errorf("entrypoint %q, isMeta %v", h.Entrypoint, h.IsMeta)
 	}
 }
