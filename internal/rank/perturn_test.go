@@ -181,6 +181,7 @@ func randomTurns(r *rand.Rand) []schema.Turn {
 			TS:      stamps[r.IntN(len(stamps))],
 			Tier:    tiers[r.IntN(len(tiers))],
 			Author:  authors[r.IntN(len(authors))],
+			Agent:   []string{"", "worker"}[r.IntN(2)],
 			Repo:    fmt.Sprintf("repo%d", r.IntN(3)),
 			Branch:  fmt.Sprintf("b%d", r.IntN(2)),
 			Text:    text,

@@ -71,7 +71,11 @@ The calling session is left out of its own searches, found through `CLAUDE_CODE_
 
 ## Who sent a message
 
-`--author` takes `human`, `assistant`, `agent`, `system` or `unknown`. `unknown` is a message
-delivered by RuCode, which records no sender: it may be the user's, another agent's or one of
-RuCode's own notices. It ranks like a typed message. `--mine` returns only what was typed, and the
-footer counts the messages of unknown sender it left out.
+`--author` takes `human`, `assistant`, `agent`, `system` or `unknown`. `agent` is a subagent's
+turn, or a message another agent sent the session.
+
+RuCode records no sender for the messages it delivers, so recall reads the words RuCode puts first
+on them: another agent's is `agent` and a RuCode notice is `system`. The rest are `unknown`. Such a
+message is usually the user's, but can also be a scheduled prompt, or a notice or agent message
+that carries none of those words. It ranks like a typed message. `--mine` returns only what was
+typed, and the footer counts the messages of unknown sender it left out.

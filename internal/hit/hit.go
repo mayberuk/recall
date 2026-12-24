@@ -159,6 +159,9 @@ func (s *Set) Voice(id uint32) (schema.Author, schema.Tier) {
 	return v.author, v.tier
 }
 
+// Subagent reports whether the voice is a subagent's.
+func (s *Set) Subagent(id uint32) bool { return s.voices.list[id].subagent }
+
 // UUID is the turn's uuid as it was written.
 func (s *Set) UUID(r *Record) string {
 	if r.flags&namedID != 0 {

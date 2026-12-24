@@ -839,11 +839,11 @@ func TestRecapWithNoSessionExcludesACodexCallerAndSaysHowItChose(t *testing.T) {
 	}
 }
 
-func TestRecapFactsCountASubagentRecordWithNoNameAndKeepItOffTheCheckout(t *testing.T) {
+func TestRecapFactsCountASubagentRecordAndKeepItOffTheCheckout(t *testing.T) {
 	turns := []schema.Turn{
 		{Author: schema.AuthorHuman, TS: "2026-01-01T00:00:00Z", Repo: "github.com/acme/api", CWD: "/work/api", Branch: "main", Text: "go"},
 		{Author: schema.AuthorAssistant, TS: "2026-01-01T00:01:00Z", Repo: "github.com/acme/api", CWD: "/work/api", Branch: "main", Text: "ok"},
-		{Author: schema.AuthorAgent, TS: "2026-01-01T00:02:00Z", Repo: "github.com/acme/other", CWD: "/work/other", Branch: "side", Text: "sub"},
+		{Author: schema.AuthorAgent, TS: "2026-01-01T00:02:00Z", Agent: "unnamed", Repo: "github.com/acme/other", CWD: "/work/other", Branch: "side", Text: "sub"},
 	}
 	facts, dialogue, notRead, _ := recapFacts(turns)
 	if facts.Checkout != "/work/api" || facts.Branch != "main" || facts.Repo != "github.com/acme/api" {
@@ -981,7 +981,7 @@ func TestNewestSessionSkipsASessionWithNoMainThreadTurns(t *testing.T) {
 	turns := []schema.Turn{
 		{Session: "main", Author: h, TS: "2026-01-01T00:00:00Z"},
 		{Session: "main", Author: a, TS: "2026-01-01T00:01:00Z"},
-		{Session: "subagents-only", Author: sub, TS: "2026-03-01T00:00:00Z"},
+		{Session: "subagents-only", Author: sub, Agent: "unnamed", TS: "2026-03-01T00:00:00Z"},
 		{Session: "nicknamed", Author: a, Agent: "worker", TS: "2026-04-01T00:00:00Z"},
 		{Session: "system-only", Author: schema.AuthorSystem, TS: "2026-05-01T00:00:00Z"},
 	}

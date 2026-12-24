@@ -248,6 +248,76 @@ func TestARecapCountsAnUnknownSenderApartFromYou(t *testing.T) {
 	}
 }
 
+// A session another agent drives has no turn from the user, and is still one to
+// recap.
+func TestARecapReadsAnotherAgentsMessagesAsTheMainThread(t *testing.T) {
+	turn := func(n int, a schema.Author, sub, text string) schema.Turn {
+		return schema.Turn{Session: "s", Author: a, Agent: sub, Tier: schema.TierConversation, Text: text,
+			CWD: "/w/" + text, TS: fmt.Sprintf("2026-12-20T10:00:%02d.000Z", n)}
+	}
+	facts, dialogue, notRead, _ := recapFacts([]schema.Turn{
+		turn(1, schema.AuthorAgent, "", "implement the brief"),
+		turn(2, schema.AuthorAssistant, "", "started"),
+		turn(3, schema.AuthorAgent, "", "also the second part"),
+		turn(4, schema.AuthorAgent, "a1", "subagent findings"),
+	})
+	if facts.AgentTurns != 2 || facts.SubagentTurns != 1 || facts.HumanTurns != 0 || facts.UnknownTurns != 0 ||
+		facts.Turns != 3 || notRead != 1 {
+		t.Errorf("facts = %+v, not read %d; want 2 from other agents and 1 subagent turn", facts, notRead)
+	}
+	if facts.Checkout != "/w/also the second part" {
+		t.Errorf("checkout = %q, want the newest main-thread turn's", facts.Checkout)
+	}
+	picked, skipped := pickTurns(dialogue, 10000)
+	prompt := recapPrompt(picked, len(dialogue), skipped)
+	for _, want := range []string{
+		"· another agent ·", "implement the brief", "also the second part",
+		"The transcript has no turn from the user. The agent's last turn is turn 2.", "newest is turn 3", "say an agent sent it",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("the prompt does not say %q:\n%s", want, prompt)
+		}
+	}
+	if strings.Contains(prompt, "subagent findings") || strings.Contains(prompt, "· user") {
+		t.Errorf("a subagent's turn was sent, or an agent's message as the user's:\n%s", prompt)
+	}
+	text := string(render.Recap{Session: "s", Facts: facts}.Text())
+	if !strings.Contains(text, "3 (0 you, 2 from other agents, 1 assistant)") {
+		t.Errorf("the facts do not count the other agent:\n%s", text)
+	}
+}
+
+// What another agent sent is found as an agent's, is not the user's, and is not
+// a subagent's.
+func TestAnotherAgentsMessageIsFoundInItsSession(t *testing.T) {
+	twoAgents(t)
+	t.Setenv("RECALL_AGENT", "claude-code")
+	path := filepath.Join(os.Getenv("CLAUDE_PROJECTS_DIR"), "-w-app", claudeSess+".jsonl")
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteString(`{"type":"user","uuid":"c1a00000-0000-4000-8000-000000000103","sessionId":"` + claudeSess +
+		`","timestamp":"2026-12-20T10:00:03.000Z","cwd":"/w/app","entrypoint":"t3-code","promptSource":"sdk",` +
+		`"message":{"role":"user","content":"[RuCode: the agent in RuCode thread \"0af1\" sent this message, not the user.]\n\nquokka sighting"}}` + "\n")
+	if err := errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	got := findJSON(t, "quokka", "--author", "agent")
+	if len(got.Sessions) != 1 || len(got.Sessions[0].Shown) != 1 || got.Sessions[0].Shown[0].Author != schema.AuthorAgent {
+		t.Fatalf("--author agent found %+v", got.Sessions)
+	}
+	if n := got.Sessions[0].AgentHits; n != 0 {
+		t.Errorf("%d hits counted as a subagent's, want 0", n)
+	}
+	mine := findJSON(t, "quokka", "--mine")
+	// The one of unknown sender is the fixture's own.
+	if len(mine.Sessions) != 0 || !strings.Contains(strings.Join(mine.Coverage.Notes, "\n"), "left out 1 message of unknown sender") {
+		t.Errorf("--mine returned %+v with notes %q; the agent's message is known not to be the user's", mine.Sessions, mine.Coverage.Notes)
+	}
+}
+
 func TestAnUpgradedArchiveSaysOnceWhyTheRunIsSlow(t *testing.T) {
 	twoAgents(t)
 	findJSON(t, "zebrafish")

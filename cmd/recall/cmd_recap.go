@@ -261,9 +261,9 @@ func recapPickNote(sc render.Scope, include bool, selves []string) string {
 		" is set), so it may be the one recapped"
 }
 
-// isSubagent is a turn that is not on the main thread. A Codex rollout names its
-// subagent, a Claude Code sidechain record does not; both are told apart here.
-func isSubagent(t schema.Turn) bool { return t.Agent != "" || t.Author == schema.AuthorAgent }
+// isSubagent is a turn that is not on the main thread. Its author does not say:
+// another agent's message to the main session is an agent's too, and unnamed.
+func isSubagent(t schema.Turn) bool { return t.Agent != "" }
 
 const recapStampLayout = "2006-01-02T15:04:05.000Z"
 
@@ -278,9 +278,12 @@ func instant(ts string) (time.Time, bool) {
 // delivered through a tool that records no sender.
 func fromUser(a schema.Author) bool { return a == schema.AuthorHuman || a == schema.AuthorUnknown }
 
-// isDialogue is a turn recapFacts counts as conversation: the user's own words
-// or the main agent's, not a subagent's, a system record or a context block the
-// harness recorded as the user's.
+// asks is a message that gives the session something to do.
+func asks(a schema.Author) bool { return fromUser(a) || a == schema.AuthorAgent }
+
+// isDialogue is a turn recapFacts counts as conversation: a message to the main
+// agent or its reply, not a subagent's turn, a system record or a context block
+// the harness recorded as the user's.
 func isDialogue(t schema.Turn) bool {
 	switch {
 	case isSubagent(t):
@@ -288,7 +291,7 @@ func isDialogue(t schema.Turn) bool {
 	case fromUser(t.Author):
 		return !isContextWrapper(t.Text)
 	}
-	return t.Author == schema.AuthorAssistant
+	return t.Author == schema.AuthorAssistant || t.Author == schema.AuthorAgent
 }
 
 // recapTurns is a session's turns in the order they happened. sessionTurns
@@ -314,9 +317,9 @@ var agentNames = map[schema.Agent]string{
 // Repo, checkout and branch are where the main thread was last recorded: a
 // session that starts in a parent directory and moves into the repo is about
 // the repo, and the git status that matters is the one where it ended.
-// dialogue is the main thread's human and assistant turns in order; notRead
-// counts the rest of the conversation tier, which is system wrappers and
-// subagent traffic.
+// dialogue is the main thread's messages and replies in order; notRead counts
+// the rest of the conversation tier, which is system wrappers and subagent
+// traffic.
 func recapFacts(turns []schema.Turn) (facts render.RecapFacts, dialogue []schema.Turn, notRead, unwrapped int) {
 	first := turns[0]
 	facts.Agent = string(first.Origin)
@@ -355,6 +358,9 @@ func recapFacts(turns []schema.Turn) (facts render.RecapFacts, dialogue []schema
 				facts.HumanTurns++
 			}
 			dialogue = append(dialogue, t)
+		case t.Author == schema.AuthorAgent:
+			facts.AgentTurns++
+			dialogue = append(dialogue, t)
 		case t.Author == schema.AuthorAssistant:
 			facts.AssistantTurns++
 			dialogue = append(dialogue, t)
@@ -362,7 +368,7 @@ func recapFacts(turns []schema.Turn) (facts render.RecapFacts, dialogue []schema
 			notRead++
 		}
 	}
-	facts.Turns = facts.HumanTurns + facts.UnknownTurns + facts.AssistantTurns
+	facts.Turns = facts.HumanTurns + facts.UnknownTurns + facts.AgentTurns + facts.AssistantTurns
 	facts.Started, facts.LastActivity = first.TS, first.TS
 	if !started.IsZero() {
 		facts.Started, facts.LastActivity = started.UTC().Format(recapStampLayout), last.UTC().Format(recapStampLayout)
@@ -486,7 +492,7 @@ func pickTurns(dialogue []schema.Turn, budget int) (picked []pickedTurn, skipped
 	newest := len(dialogue) - 1
 	edge := map[int]bool{}
 	seen := map[schema.Author]bool{}
-	lastHuman, lastReply := -1, -1
+	lastHuman, lastPeer, lastReply := -1, -1, -1
 	for i := newest; i >= 0; i-- {
 		if a := dialogue[i].Author; !seen[a] {
 			seen[a], edge[i] = true, true
@@ -494,15 +500,18 @@ func pickTurns(dialogue []schema.Turn, budget int) (picked []pickedTurn, skipped
 		if lastHuman < 0 && fromUser(dialogue[i].Author) {
 			lastHuman = i
 		}
+		if lastPeer < 0 && dialogue[i].Author == schema.AuthorAgent {
+			lastPeer = i
+		}
 		if lastReply < 0 && dialogue[i].Author == schema.AuthorAssistant {
 			lastReply = i
 		}
 	}
 	firstHuman := slices.IndexFunc(dialogue, func(t schema.Turn) bool {
-		return fromUser(t.Author) && !bareSlashCommand(t.Text)
+		return asks(t.Author) && !bareSlashCommand(t.Text)
 	})
 	if firstHuman < 0 {
-		firstHuman = slices.IndexFunc(dialogue, func(t schema.Turn) bool { return fromUser(t.Author) })
+		firstHuman = slices.IndexFunc(dialogue, func(t schema.Turn) bool { return asks(t.Author) })
 	}
 	if firstHuman >= 0 {
 		edge[firstHuman] = true
@@ -516,7 +525,7 @@ func pickTurns(dialogue []schema.Turn, budget int) (picked []pickedTurn, skipped
 	want := func(i int) int { return min(len(dialogue[i].Text), capOf(i)) }
 
 	var required []int
-	for _, i := range []int{firstHuman, lastHuman, lastReply, newest} {
+	for _, i := range []int{firstHuman, lastHuman, lastPeer, lastReply, newest} {
 		if i >= 0 && !slices.Contains(required, i) {
 			required = append(required, i)
 		}
@@ -648,11 +657,14 @@ func recapPrompt(picked []pickedTurn, total, skipped int) string {
 	if skipped > 0 {
 		fmt.Fprintf(&b, "\nNote: the session has %d turns; %d between the first request and the turns below are omitted.\n", total, skipped)
 	}
-	lastUser, lastAgent := 0, 0
+	lastUser, lastPeer, lastAgent := 0, 0, 0
 	for _, p := range picked {
-		if fromUser(p.turn.Author) {
+		switch {
+		case fromUser(p.turn.Author):
 			lastUser = p.n
-		} else {
+		case p.turn.Author == schema.AuthorAgent:
+			lastPeer = p.n
+		default:
 			lastAgent = p.n
 		}
 	}
@@ -663,6 +675,12 @@ func recapPrompt(picked []pickedTurn, total, skipped int) string {
 	}
 	if lastAgent > 0 {
 		fmt.Fprintf(&b, " The agent's last turn is turn %d.", lastAgent)
+	}
+	if lastPeer > 0 {
+		fmt.Fprintf(&b, " Turns marked \"another agent\" were sent by a different agent, not the user; the newest is turn %d.", lastPeer)
+		if lastUser == 0 {
+			b.WriteString(" Give it as the last request, and say an agent sent it.")
+		}
 	}
 	b.WriteString("\n\n<transcript>\n")
 	prev := 0
@@ -677,6 +695,8 @@ func recapPrompt(picked []pickedTurn, total, skipped int) string {
 			who = "user"
 		case schema.AuthorUnknown:
 			who = "user (unknown sender)"
+		case schema.AuthorAgent:
+			who = "another agent"
 		}
 		fmt.Fprintf(&b, "[turn %d of %d · %s · %s]\n%s\n\n", p.n, total, who, render.RecapTime(p.turn.TS), strings.TrimSpace(p.text))
 	}

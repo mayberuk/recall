@@ -33,6 +33,7 @@ type RecapFacts struct {
 	Turns          int `json:"turns"`
 	HumanTurns     int `json:"human_turns"`
 	UnknownTurns   int `json:"unknown_turns,omitempty"`
+	AgentTurns     int `json:"agent_turns,omitempty"`
 	AssistantTurns int `json:"assistant_turns"`
 	SubagentTurns  int `json:"subagent_turns,omitempty"`
 
@@ -43,11 +44,14 @@ type RecapFacts struct {
 }
 
 func (f RecapFacts) turnTally() string {
-	unknown := ""
+	others := ""
 	if f.UnknownTurns > 0 {
-		unknown = fmt.Sprintf(", %d unknown sender", f.UnknownTurns)
+		others = fmt.Sprintf(", %d unknown sender", f.UnknownTurns)
 	}
-	return fmt.Sprintf("%d (%d you%s, %d assistant)", f.Turns, f.HumanTurns, unknown, f.AssistantTurns)
+	if f.AgentTurns > 0 {
+		others += fmt.Sprintf(", %d from other agents", f.AgentTurns)
+	}
+	return fmt.Sprintf("%d (%d you%s, %d assistant)", f.Turns, f.HumanTurns, others, f.AssistantTurns)
 }
 
 // The values of RecapRead.Delivery.
@@ -70,9 +74,9 @@ type RecapRead struct {
 	// Shortened is how many sent turns were cut to a per-turn cap.
 	Shortened int `json:"turns_shortened,omitempty"`
 
-	// NotRead is the conversation turns that are neither the user's nor the
-	// main agent's: system wrappers, subagent traffic and the context a harness
-	// recorded as the user's.
+	// NotRead is the conversation turns that are neither a message to the main
+	// agent nor its reply: system wrappers, subagent traffic and the context a
+	// harness recorded as the user's.
 	NotRead int `json:"turns_not_read,omitempty"`
 
 	// Unwrapped is how many user turns lost an IDE header around the request.

@@ -168,6 +168,10 @@ func (p *parts) turns(role string, h jsonl.Header) (turns []schema.Turn, command
 	} else {
 		conv = strings.Join(p.conv, "\n\n")
 	}
+	// Only a RuCode record is left unknown by the rules above.
+	if author == schema.AuthorUnknown {
+		author = rucodeSender(conv)
+	}
 
 	tiered := [...]struct {
 		tier schema.Tier
@@ -192,7 +196,7 @@ func (p *parts) turns(role string, h jsonl.Header) (turns []schema.Turn, command
 		UUID:    h.UUID,
 		TS:      h.Timestamp,
 		Author:  author,
-		Agent:   h.AgentID,
+		Agent:   agentName(h),
 		Branch:  h.GitBranch,
 		CWD:     workingDir(h),
 	}
@@ -258,6 +262,15 @@ func role(rec jsonl.Record, h jsonl.Header) string {
 	return ""
 }
 
+// agentName is the subagent a record belongs to. Every sidechain record gets one,
+// because a name is what tells a subagent from an agent writing to this session.
+func agentName(h jsonl.Header) string {
+	if h.IsSidechain && h.AgentID == "" {
+		return "unnamed"
+	}
+	return h.AgentID
+}
+
 // author attributes a turn. The order is load-bearing: a sidechain record is an
 // agent's whatever else it carries, and typed is the settled human rule — content
 // shape is refuted for this job, so no rule here reads the message text.
@@ -278,10 +291,7 @@ func author(role string, h jsonl.Header) schema.Author {
 	}
 }
 
-const (
-	attachmentRecord = "attachment"
-	rucodeEntrypoint = "t3-code"
-)
+const attachmentRecord = "attachment"
 
 // queuedMessage is a message sent while the agent was working, which Claude Code
 // writes as an attachment and never again as a user record. Its other command
@@ -299,8 +309,8 @@ func queuedMessage(rec jsonl.Record, h jsonl.Header) []schema.Turn {
 		UUID:    h.UUID,
 		TS:      h.Timestamp,
 		Tier:    schema.TierConversation,
-		Author:  queuedAuthor(rec, h),
-		Agent:   h.AgentID,
+		Author:  queuedAuthor(rec, h, text),
+		Agent:   agentName(h),
 		Branch:  h.GitBranch,
 		CWD:     workingDir(h),
 		Text:    text,
@@ -324,7 +334,7 @@ func queuedText(rec jsonl.Record) string {
 
 // queuedAuthor is who an ordinary message from the same entrypoint would be. An
 // attachment carries no promptSource, so the entrypoint is all there is.
-func queuedAuthor(rec jsonl.Record, h jsonl.Header) schema.Author {
+func queuedAuthor(rec jsonl.Record, h jsonl.Header, text string) schema.Author {
 	origin := rec.Get("attachment.origin")
 	switch {
 	case h.IsSidechain:
@@ -337,6 +347,8 @@ func queuedAuthor(rec jsonl.Record, h jsonl.Header) schema.Author {
 		return schema.AuthorHuman
 	case strings.HasPrefix(h.Entrypoint, "sdk"):
 		return schema.AuthorSystem
+	case h.Entrypoint == rucodeEntrypoint:
+		return rucodeSender(text)
 	}
 	return schema.AuthorUnknown
 }

@@ -199,6 +199,7 @@ type codexDecoder struct {
 	cwd      string
 	branch   string
 	nickname string
+	rucode   bool
 }
 
 // codexPart is the one turn a record yields, empty text meaning none.
@@ -269,6 +270,10 @@ func (d *codexDecoder) turn(rec jsonl.Record, p codexPart) ([]schema.Turn, bool)
 		return nil, false
 	}
 	author := p.author
+	// RuCode delivers a user message to Codex with no sender, as to Claude Code.
+	if d.rucode && author == schema.AuthorHuman {
+		author = rucodeSender(p.text)
+	}
 	if d.nickname != "" {
 		author = schema.AuthorAgent
 	}
@@ -302,6 +307,9 @@ func (d *codexDecoder) absorb(payload jsonl.Value) {
 	}
 	if nickname := payload.Get("agent_nickname").String(); nickname != "" {
 		d.nickname = nickname
+	}
+	if rucodeOriginator(payload.Get("originator").String()) {
+		d.rucode = true
 	}
 }
 

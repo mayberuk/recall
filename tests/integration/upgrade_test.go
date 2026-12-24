@@ -109,19 +109,24 @@ func TestAnArchiveMovesBetweenTheLastReleaseAndThisOne(t *testing.T) {
 		}
 	}
 
-	add(kept, record(kept, 1, panel, "from the panel"), queued, record(kept, 3, typed, "from the keyboard"))
+	const notice = "RuCode coordinator wake: 2 items since 10:00Z (urgent)"
+	const agent = `[RuCode: the agent in RuCode thread "0af1" sent this message, not the user.]`
+	add(kept, record(kept, 1, panel, "from the panel"), queued, record(kept, 3, typed, "from the keyboard"),
+		record(kept, 6, panel, notice), record(kept, 7, panel, agent))
 	add(gone, record(gone, 4, panel, "soon deleted"))
-	want("as the release archived it", old, kept, "system: from the panel", "human: from the keyboard")
+	want("as the release archived it", old, kept,
+		"system: from the panel", "human: from the keyboard", "system: "+notice, "system: "+agent)
 	if err := os.Remove(transcript(gone)); err != nil {
 		t.Fatal(err)
 	}
 
-	upgraded := []string{"unknown: from the panel", "unknown: said midway", "human: from the keyboard"}
+	upgraded := []string{"unknown: from the panel", "unknown: said midway", "human: from the keyboard",
+		"system: " + notice, "agent: " + agent}
 	want("after the upgrade", head, kept, upgraded...)
 	want("after the upgrade", head, gone, "system: soon deleted")
 	want("read by the release", old, kept, upgraded...)
 
-	add(kept, record(kept, 5, typed, "added later"))
+	add(kept, record(kept, 8, typed, "added later"))
 	want("updated by the release", old, kept, append(slices.Clone(upgraded), "human: added later")...)
 	want("updated by the release", old, gone, "system: soon deleted")
 

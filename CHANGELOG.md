@@ -10,12 +10,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Messages sent while an agent is working are kept.** Claude Code records them apart from the
   rest of the conversation, and recall skipped them.
-- **A new author, `unknown`, shown as "unknown sender".** RuCode delivers your messages and other
-  agents' the same way, so neither can be told from the other. They were counted as the harness's
-  and ranked at a quarter weight; they now rank like a typed message. `--mine` still returns only
-  what you typed, and the footer says how many messages of unknown sender it left out.
-  `--author unknown` returns them. RuCode's own notices (wake digests, "was merged" notes) arrive
-  the same way, so they rank at full weight too.
+- **A new author, `unknown`, shown as "unknown sender".** RuCode records no sender for what it
+  delivers, so your messages there were counted as the harness's and ranked at a quarter weight;
+  they now rank like a typed message. `--mine` still returns only what you typed, and the footer
+  says how many messages of unknown sender it left out. `--author unknown` returns them.
+- **RuCode's own words say who else wrote.** A message another agent sent is filed `agent`, from
+  the line RuCode puts first on it, and RuCode's notices (wake digests, pull request updates,
+  delegated task results, restart notes) are filed `system`. The same goes for the Codex sessions
+  RuCode started, where all of these counted as yours. `recap` reads another agent's messages to a
+  session, which it skipped as subagent traffic, and counts them apart. `find`'s "from subagents"
+  still counts only subagents.
 - **Codex `exec` calls and their output are archived**, under `--tools` and `--results`. Only
   `function_call` records were read before, which left out most of Codex's tool output.
 
