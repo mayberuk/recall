@@ -168,7 +168,7 @@ attachments. Searching that 3% is quick enough that there is nothing left for an
 
 ### On a real session store
 
-| Query, end to end (process start → rendered output) | 1.0.0 | 1.5.0 | now |
+| Query, end to end (process start → rendered output) | 1.0.0 | 1.5.0 | 1.6.0 |
 |---|---:|---:|---:|
 | `find` over the conversation tier | 1,050 ms | 105 ms | **47 ms** |
 | `find` over every tier, tool output included | 2,080 ms | 211 ms | **75 ms** |
