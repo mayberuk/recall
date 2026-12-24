@@ -97,6 +97,9 @@ func (s *searchFlags) bindFor(fs *flag.FlagSet, unit, ids string) {
 	fs.BoolVar(&s.Words, "words", s.Words, "also count the words scanned, and the lines with them — a second pass over the scanned bytes")
 }
 
+// clock is a variable so that a test can move the instant ages count back from.
+var clock = time.Now
+
 func (s *searchFlags) check() error {
 	if s.Limit <= 0 {
 		return fperr.New(fperr.ArgError, "--limit must be positive, got %d", s.Limit)
@@ -109,7 +112,7 @@ func (s *searchFlags) check() error {
 	default:
 		return fperr.New(fperr.ArgError, "--sort takes recent, concentration or chronological, got %q", s.Sort)
 	}
-	return s.buildFilter(time.Now())
+	return s.buildFilter(clock())
 }
 
 // buildFilter resolves the flags into the one predicate the scanner applies.

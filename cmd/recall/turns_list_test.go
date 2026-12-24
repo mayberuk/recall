@@ -385,7 +385,11 @@ func TestAListingKeepsTwoAuthorsOfTheSameTextAtTheSameTime(t *testing.T) {
 
 func TestFollowingTheMCPNextPageNoteUnderARelativeSinceMissesNoTurn(t *testing.T) {
 	root := transcripts(t)
-	ago := func(d time.Duration) string { return time.Now().Add(-d).UTC().Format("2006-01-02T15:04:05.000Z") }
+	now := time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC)
+	was := clock
+	clock = func() time.Time { return now }
+	t.Cleanup(func() { clock = was })
+	ago := func(d time.Duration) string { return now.Add(-d).Format("2006-01-02T15:04:05.000Z") }
 	writeSession(t, root, listSession,
 		written{ago(57 * time.Second), "you", "first ask: sort the parcels"},
 		written{ago(30 * time.Second), "you", "second ask: weigh the crates"},
@@ -407,8 +411,8 @@ func TestFollowingTheMCPNextPageNoteUnderARelativeSinceMissesNoTurn(t *testing.T
 	args := map[string]any{"since": "1min", "until": "0min", "limit": 1}
 
 	got, next := page(args)
-	// The first turn is now more than a minute old.
-	time.Sleep(4 * time.Second)
+	// A minute on, every turn is older than the relative since.
+	now = now.Add(time.Minute)
 	for range 3 {
 		if next == "" {
 			break
