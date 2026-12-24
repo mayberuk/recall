@@ -27,12 +27,14 @@ type mcpCmd struct {
 	fs     *flag.FlagSet
 	dryRun bool
 	force  bool
+	tools  string
 }
 
 func newMCPCmd() *mcpCmd {
 	c := &mcpCmd{fs: newFlags("mcp")}
 	c.fs.BoolVar(&c.dryRun, "dry-run", false, "print every path an install would create or modify, and write none of them")
 	c.fs.BoolVar(&c.force, "force", false, "replace an existing recall entry in a client's config that differs from this one")
+	c.fs.StringVar(&c.tools, "tools", "", "serve only these tools, comma-separated: find, guide, show, turns, when")
 	return c
 }
 
@@ -42,6 +44,7 @@ func init() {
 		"serve recall to an agent over MCP, and register it with a client",
 		newMCPCmd().fs,
 		"recall mcp serve",
+		"recall mcp serve --tools find,turns,show",
 		"recall mcp config claude-code",
 		"recall mcp install cursor --dry-run",
 		"recall mcp install cursor",
@@ -62,9 +65,13 @@ func runMCP(args []string, out, errOut io.Writer) error {
 		return fperr.New(fperr.ArgError, "mcp needs a sub-command: %s", mcpSubcommands)
 	}
 
+	if c.tools != "" && words[0] != "serve" {
+		return fperr.New(fperr.ArgError, "--tools belongs to `recall mcp serve`, not to %s", words[0])
+	}
+
 	switch sub, rest := words[0], words[1:]; sub {
 	case "serve":
-		return mcpServe(errOut)
+		return mcpServe(c.toolList(), errOut)
 	case "config":
 		id, err := clientArg(rest, sub)
 		if err != nil {
@@ -85,6 +92,10 @@ func runMCP(args []string, out, errOut io.Writer) error {
 	default:
 		return fperr.New(fperr.ArgError, "unknown mcp sub-command %q — %s", sub, mcpSubcommands)
 	}
+}
+
+func (c *mcpCmd) toolList() []string {
+	return strings.FieldsFunc(c.tools, func(r rune) bool { return r == ',' || r == ' ' })
 }
 
 const mcpSubcommands = "serve, config, install or export"
@@ -118,13 +129,14 @@ const idleTrim = time.Second
 // mcpServe runs the server until the client closes stdin. Diagnostics go to
 // errOut, which the protocol revision blesses for a stdio server and tells
 // clients not to read as a failure signal.
-func mcpServe(errOut io.Writer) error {
+func mcpServe(tools []string, errOut io.Writer) error {
 	if os.Getenv("GOMEMLIMIT") == "" {
 		debug.SetMemoryLimit(serverMemoryLimit)
 	}
 	err := mcp.Serve(context.Background(), mcp.Options{
 		Version:  version,
 		Searcher: newVerbSearcher(errOut),
+		Tools:    tools,
 		Log:      errOut,
 	})
 	if endedCleanly(err) {

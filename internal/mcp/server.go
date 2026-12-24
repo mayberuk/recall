@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 
 	"github.com/mayberuk/recall/internal/fperr"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -23,11 +24,18 @@ import (
 // and this is a paragraph. It stays despite preamble.go's first-call
 // duplicate: client uptake of instructions is inconsistent — Claude Desktop
 // stores it but never shows the model.
-const instructions = "recall searches the transcripts of past coding-agent sessions on this machine. " +
+const instructions = instructionsLead + guideHint + instructionsScope
+
+// guideHint is left out of a server that does not offer recall_guide.
+const guideHint = "Call recall_guide directly for that same page before a first search, or to " +
+	"read it again later. "
+
+const instructionsLead = "recall searches the transcripts of past coding-agent sessions on this machine. " +
 	"The first search call already returns a compact guide alongside its answer, once per session: how " +
 	"a query is read, what is searched by default, and what the coverage footer names when it corrects " +
-	"or narrows a query. Call recall_guide directly for that same page before a first search, or to " +
-	"read it again later. Every answer carries a coverage block naming what was not searched and what " +
+	"or narrows a query. "
+
+const instructionsScope = "Every answer carries a coverage block naming what was not searched and what " +
 	"was capped — read it, because finding nothing within that scope is not the same as there being " +
 	"nothing."
 
@@ -52,6 +60,10 @@ type Options struct {
 	// panicked on at the first call.
 	Searcher Searcher
 
+	// Tools are the verbs to offer, as the CLI names them. None means all of
+	// them.
+	Tools []string
+
 	// Log is where this package's diagnostics go. It must never be os.Stdout:
 	// under stdio, stdout carries the protocol, and one stray write corrupts
 	// the stream for the rest of the session. A nil Log discards.
@@ -69,6 +81,15 @@ func NewServer(opt Options) (*mcpsdk.Server, error) {
 		return nil, fperr.New(fperr.ArgError, "an mcp server cannot log to stdout; stdout carries the protocol")
 	}
 
+	unwanted, err := leftOut(opt.Tools)
+	if err != nil {
+		return nil, err
+	}
+	hello := instructions
+	if slices.Contains(unwanted, toolGuide) {
+		hello = instructionsLead + instructionsScope
+	}
+
 	s := mcpsdk.NewServer(
 		&mcpsdk.Implementation{
 			Name:        "recall",
@@ -80,11 +101,12 @@ func NewServer(opt Options) (*mcpsdk.Server, error) {
 			// Non-nil, because the SDK's nil default is {"logging":{}} for
 			// historical reasons and logging is deprecated in this revision.
 			Capabilities: &mcpsdk.ServerCapabilities{Tools: &mcpsdk.ToolCapabilities{}},
-			Instructions: instructions,
+			Instructions: hello,
 			Logger:       logger(opt.Log),
 		})
 
 	registerTools(s, &calls{searcher: opt.Searcher})
+	s.RemoveTools(unwanted...)
 	s.AddReceivingMiddleware(cacheToolList, newPreambleOnce(opt.Searcher).middleware)
 	return s, nil
 }

@@ -203,6 +203,46 @@ func TestListToolsReturnsTheFiveRecallToolsInSortedOrder(t *testing.T) {
 	}
 }
 
+func TestAServerOffersOnlyTheToolsItWasTold(t *testing.T) {
+	start := func(verbs ...string) *mcpsdk.ClientSession {
+		s, err := NewServer(Options{Version: "0.0.0-test", Searcher: &fakeSearcher{}, Tools: verbs})
+		if err != nil {
+			t.Fatalf("NewServer(%v): %v", verbs, err)
+		}
+		return connect(t, s)
+	}
+	names := func(cs *mcpsdk.ClientSession) (got []string) {
+		for _, tool := range listTools(t, cs).Tools {
+			got = append(got, tool.Name)
+		}
+		return got
+	}
+
+	three := start("turns", "find", "show")
+	if got, want := names(three), []string{"recall_find", "recall_show", "recall_turns"}; !slices.Equal(got, want) {
+		t.Errorf("three named: tools/list returned %v, want %v", got, want)
+	}
+	if _, err := three.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: "recall_when", Arguments: map[string]any{"query": "x"}}); err == nil {
+		t.Error("a tool that was not offered still answered")
+	}
+	if got := three.InitializeResult().Instructions; strings.Contains(got, "recall_guide") || !strings.Contains(got, "coverage block") {
+		t.Errorf("instructions point at a tool that is not offered, or lost their end: %q", got)
+	}
+
+	withGuide := start("guide", "find")
+	if got, want := names(withGuide), []string{"recall_find", "recall_guide"}; !slices.Equal(got, want) {
+		t.Errorf("two named: tools/list returned %v, want %v", got, want)
+	}
+	if got := withGuide.InitializeResult().Instructions; !strings.Contains(got, "recall_guide") {
+		t.Errorf("instructions do not mention the guide this server offers: %q", got)
+	}
+
+	_, err := NewServer(Options{Searcher: &fakeSearcher{}, Tools: []string{"find", "doctor"}})
+	if err == nil || !strings.Contains(err.Error(), `"doctor"`) || !strings.Contains(err.Error(), "find, guide, show, turns, when") {
+		t.Errorf("an unknown tool: got %v, want its name and the ones there are", err)
+	}
+}
+
 func TestListToolsCarriesAnHourLongPrivateCacheHint(t *testing.T) {
 	res := listTools(t, serve(t, &fakeSearcher{}))
 

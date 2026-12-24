@@ -352,6 +352,8 @@ func TestMcpRefusesAnUnknownSubcommandAndAnUnknownClient(t *testing.T) {
 		{"unknown client", []string{"config", "emacs"}, `unknown client "emacs"`},
 		{"install unknown client", []string{"install", "emacs"}, `unknown client "emacs"`},
 		{"export with no directory", []string{"export"}, "export needs a directory"},
+		{"serve with an unknown tool", []string{"serve", "--tools", "find,doctor"}, `no tool is called "doctor"`},
+		{"tools named for another sub-command", []string{"config", "cursor", "--tools", "find"}, "--tools belongs to"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, errOut bytes.Buffer

@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`recall mcp serve --tools find,turns,show`** offers only the tools it names.
 - **Messages sent while an agent is working are kept.** Claude Code records them apart from the
   rest of the conversation, and recall skipped them.
 - **A new author, `unknown`, shown as "unknown sender".** RuCode records no sender for what it

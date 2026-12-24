@@ -12,6 +12,10 @@ disagree about what the corpus holds or about what was left out of it. `recall d
 deliberately not a tool: it answers a question about archive integrity rather than about past
 sessions, and every listed tool spends a session's roster budget whether it is called or not.
 
+`recall mcp serve --tools find,turns,show` offers only the tools it names, which keeps the
+list an agent loads shorter. `config` and `install` register all five, so add the flag to `args` in
+the client's entry yourself.
+
 You never run `recall mcp serve` yourself; a client spawns it. Getting recall into a client's
 config is two commands, in this order. Paths in the two blocks below come from a real run with
 the home directory rewritten to `/home/you`, and the binary was at `~/.local/bin/recall`.
