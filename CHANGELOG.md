@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **`recall stats <session>`** says how a Claude Code or Codex session behaved, in at most fifteen
+  lines or as `--json`: its times and models, tool calls and failures, the three largest tool
+  outputs, tokens and the largest context of one request, compactions, and subagents. It reads the
+  session's own transcript, counts each request and each tool call once, and prints "not recorded"
+  for a figure the transcript does not hold.
+
 ### Changed
 
 - **Memory no longer grows with the archive.** Every command used to read whole tier files into

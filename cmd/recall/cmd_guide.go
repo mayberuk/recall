@@ -48,6 +48,7 @@ WHICH COMMAND
                                   recall show <session> <q>   that session, in context
   when did this come up           recall when <query>
   where did that session stand    recall recap [session]   (spends model tokens)
+  how did that session behave     recall stats <session>
   have I hit this before          recall find <query> --all
   is the archive healthy          recall doctor
 

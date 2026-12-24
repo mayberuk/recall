@@ -115,6 +115,7 @@ Paste this to any agent with shell access:
 | Which session was that? | `recall find <query>` |
 | What did we conclude, and why? | `recall turns <query>` · `recall show <session>` |
 | When did this first come up? | `recall when <query>` |
+| How did that session behave: failures, tokens, compactions? | `recall stats <session>` |
 | Have I hit this before, anywhere? | `recall find <query> --all` |
 | Where did that session leave off? | `recall recap [session]` (a small model writes the narrative) |
 | Is the archive healthy? | `recall doctor` |

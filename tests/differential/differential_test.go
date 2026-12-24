@@ -101,6 +101,13 @@ var expectedDeltas = []struct {
 			"looks for one before its first query.",
 	},
 	{
+		name: "guide",
+		from: "  have I hit this before          recall find <query> --all\n",
+		to: "  how did that session behave     recall stats <session>\n" +
+			"  have I hit this before          recall find <query> --all\n",
+		reason: "recall stats is a new verb, listed where the guide maps a question to a command.",
+	},
+	{
 		name: "common term, budget",
 		from: "── showing 10 of 15 sessions (--limit)",
 		to:   "── showing 10 of 15 sessions (--limit, --budget)",

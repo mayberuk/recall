@@ -17,6 +17,11 @@ recall's own source, you want [AGENTS.md](../AGENTS.md) instead.
   (branch, git status, turn counts, times) from the facts, never from the narrative, and read the
   footer for which turns the model saw. If the model command is missing or fails, the facts still
   print and the exit is `6` or `7`.
+- `recall stats <session>` answers "how did this session behave" in at most 15 lines: times,
+  models, tool calls and failures, the three largest tool outputs, tokens, compactions and
+  subagents. It reads the transcript itself, so a deleted one exits `3` with `source_vanished`.
+  A figure the transcript does not hold is "not recorded", and null or absent under `--json`; do
+  not read it as zero.
 - `--format jsonl` emits one JSON object per match plus a trailing coverage record, for a caller
   that wants to parse rather than read. `--json` emits a single object with the same information
   plus fields the text form only summarizes.
