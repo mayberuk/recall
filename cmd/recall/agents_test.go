@@ -203,19 +203,19 @@ func TestMineIsTypedOnlyAndSaysWhatItLeftOut(t *testing.T) {
 		}
 	}
 
-	notes, said := snippets("--author", "unknown")
+	_, said := snippets("--author", "unknown")
 	if len(said) != 1 || !strings.HasPrefix(said[0], "unknown ") || !strings.Contains(said[0], "panel") {
 		t.Errorf("--author unknown returned %q, want the delivered message alone", said)
 	}
+	// Nothing was left out of these: the last one excludes the message by date,
+	// whoever sent it.
 	for _, args := range [][]string{{"--author", "unknown"}, nil, {"--mine", "--since", "2027-01-01"}} {
-		if args != nil && args[0] == "--mine" {
-			out, _, _ := callFind(t, append([]string{"zebrafish", "--all"}, args...)...)
-			notes = out
-		} else {
-			notes, _ = snippets(args...)
+		out, _, err := callFind(t, append([]string{"zebrafish", "--all"}, args...)...)
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
 		}
-		if strings.Contains(notes, "unknown sender (") {
-			t.Errorf("%v claims a message was left out:\n%s", args, notes)
+		if strings.Contains(out, "of unknown sender") {
+			t.Errorf("%v claims a message was left out:\n%s", args, out)
 		}
 	}
 
