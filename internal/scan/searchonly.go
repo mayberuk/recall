@@ -1,6 +1,9 @@
 package scan
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // region is a byte range of a tool-call turn that is what a search was looking
 // for, rather than something that ran.
@@ -9,6 +12,8 @@ type region struct{ from, to int }
 type word struct {
 	value    string
 	from, to int
+	// runs marks a word holding a command substitution inside double quotes.
+	runs bool
 }
 
 // searchRegions appends the arguments of every search in a tool-call turn: the
@@ -23,8 +28,10 @@ func searchRegions(text string, out []region) []region {
 	out = out[:0]
 	shell := false
 	var words []word
+	line := 0
 	for at := 0; at < len(text); {
 		if at == 0 || text[at-1] == '\n' {
+			line = len(out)
 			name := firstWord(text[at:])
 			if isToolName(name) {
 				shell = name == "Bash"
@@ -43,12 +50,16 @@ func searchRegions(text string, out []region) []region {
 			at = nextCall(text, at)
 			continue
 		}
-		var ok bool
-		if words, at, ok = segment(text, at, words[:0]); !ok {
+		var joined, ok bool
+		if words, at, joined, ok = segment(text, at, words[:0]); !ok {
 			// An unterminated quote swallows later calls, so nothing here is trusted.
 			return out[:0]
 		}
-		if from, found := searchArgs(words); found {
+		if joined {
+			out = out[:line]
+			continue
+		}
+		if from, found := searchArgs(words); found && !substitutes(words, from) {
 			out = append(out, region{from, words[len(words)-1].to})
 		}
 	}
@@ -108,9 +119,15 @@ func nextCall(text string, at int) int {
 	}
 }
 
+func substitutes(args []word, from int) bool {
+	return slices.ContainsFunc(args, func(w word) bool { return w.runs && w.from >= from })
+}
+
 // segment reads one command of a shell line: its words, and where the next one
-// starts. It reports false for a quote that never closes.
-func segment(text string, at int, words []word) ([]word, int, bool) {
+// starts. joined reports a separator met while a heredoc was pending, which
+// leaves the next command among these words. ok is false for a quote that never
+// closes.
+func segment(text string, at int, words []word) (_ []word, next int, joined, ok bool) {
 	var heredocs []string
 	for at < len(text) {
 		switch c := text[at]; c {
@@ -123,16 +140,17 @@ func segment(text string, at int, words []word) ([]word, int, bool) {
 			}
 			w, end, ok := readWord(text, at)
 			if !ok {
-				return words, end, false
+				return words, end, joined, false
 			}
 			words, at = append(words, w), end
 		case '\n':
-			return words, skipHeredocs(text, at+1, heredocs), true
+			return words, skipHeredocs(text, at+1, heredocs), joined, true
 		case ';', '|', '&', '(', ')', '`':
 			// A heredoc's body follows the line, not the command that opened it.
 			if len(heredocs) == 0 {
-				return words, at + 1, true
+				return words, at + 1, false, true
 			}
+			joined = true
 			at++
 		case '#':
 			if i := strings.IndexByte(text[at:], '\n'); i >= 0 {
@@ -148,7 +166,7 @@ func segment(text string, at int, words []word) ([]word, int, bool) {
 				}
 				w, end, ok := readWord(text, at)
 				if !ok {
-					return words, end, false
+					return words, end, joined, false
 				}
 				heredocs, at = append(heredocs, w.value), end
 				continue
@@ -159,21 +177,22 @@ func segment(text string, at int, words []word) ([]word, int, bool) {
 		default:
 			w, end, ok := readWord(text, at)
 			if !ok {
-				return words, end, false
+				return words, end, joined, false
 			}
 			words, at = append(words, w), end
 		}
 	}
-	return words, at, true
+	return words, at, joined, true
 }
 
 func readWord(text string, at int) (word, int, bool) {
 	from := at
 	var b strings.Builder
+	runs := false
 	for at < len(text) {
 		switch c := text[at]; c {
 		case ' ', '\t', '\r', '\n', ';', '|', '&', '(', ')', '<', '>', '`':
-			return word{b.String(), from, at}, at, true
+			return word{b.String(), from, at, runs}, at, true
 		case '\\':
 			if at+1 < len(text) {
 				b.WriteByte(text[at+1])
@@ -184,6 +203,7 @@ func readWord(text string, at int) (word, int, bool) {
 			if end < 0 {
 				return word{}, len(text), false
 			}
+			runs = runs || c == '"' && substitution(text[at+1:end])
 			b.WriteString(text[at+1 : end])
 			at = end + 1
 		default:
@@ -192,7 +212,20 @@ func readWord(text string, at int) (word, int, bool) {
 		}
 	}
 	at = min(at, len(text))
-	return word{b.String(), from, at}, at, true
+	return word{b.String(), from, at, runs}, at, true
+}
+
+// substitution reports an unescaped $( or backtick in a double-quoted string.
+func substitution(quoted string) bool {
+	for i := 0; i < len(quoted); i++ {
+		switch {
+		case quoted[i] == '\\':
+			i++
+		case quoted[i] == '`' || strings.HasPrefix(quoted[i:], "$("):
+			return true
+		}
+	}
+	return false
 }
 
 func closing(text string, at int, quote byte) int {
@@ -251,10 +284,8 @@ func commandArgs(words []word) (int, bool) {
 	case "rg", "grep", "egrep", "fgrep", "zgrep", "ag", "ack", "ast-grep", "recall":
 		return words[0].to, true
 	case "find":
-		for _, w := range words[1:] {
-			if w.value == "-name" || w.value == "-iname" {
-				return words[0].to, true
-			}
+		if findsByName(words[1:]) {
+			return words[0].to, true
 		}
 	case "git":
 		i := 1
@@ -279,6 +310,28 @@ func commandArgs(words []word) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// findsByName reports a find by name whose -exec commands, if any, are all
+// searches too.
+func findsByName(args []word) bool {
+	named := false
+	for i := 0; i < len(args); i++ {
+		switch args[i].value {
+		case "-name", "-iname":
+			named = true
+		case "-exec", "-execdir", "-ok", "-okdir":
+			end := i + 1
+			for end < len(args) && args[end].value != ";" && args[end].value != "+" {
+				end++
+			}
+			if _, search := searchArgs(args[i+1 : end]); !search {
+				return false
+			}
+			i = end
+		}
+	}
+	return named
 }
 
 func isAssignment(v string) bool {

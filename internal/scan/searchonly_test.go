@@ -87,3 +87,55 @@ func TestOnlyToolCallsAreMarked(t *testing.T) {
 		t.Error("a turn of prose is marked as a search")
 	}
 }
+
+func TestASeparatorWhileAHeredocIsPendingLeavesTheLineUnmarked(t *testing.T) {
+	for _, text := range []string{
+		"Bash rg other <<EOF; frobnicate\nbody\nEOF",
+		"Bash rg other <<EOF && frobnicate\nbody\nEOF",
+		"Bash rg other <<'EOF' | frobnicate\nbody\nEOF",
+		"Bash rg frobnicate; cat <<EOF; frobnicate\nbody\nEOF",
+	} {
+		if searchOnly(t, schema.TierInvocation, text, "frobnicate") {
+			t.Errorf("%q ran the query and is marked as a search", text)
+		}
+	}
+}
+
+func TestASubstitutionInDoubleQuotesIsNotASearch(t *testing.T) {
+	for _, text := range []string{
+		`Bash grep "$(frobnicate)" logs`,
+		`Bash grep "x $(frobnicate --all) y" logs`,
+		"Bash grep \"`frobnicate`\" logs",
+		`Bash git grep "$(frobnicate)"`,
+		`Bash rg $(frobnicate) logs`,
+	} {
+		if searchOnly(t, schema.TierInvocation, text, "frobnicate") {
+			t.Errorf("%q ran the query and is marked as a search", text)
+		}
+	}
+	if text := `Bash rg 'a$(frobnicate)' logs`; !searchOnly(t, schema.TierInvocation, text, "frobnicate") {
+		t.Errorf("%q searched for the query and is not marked", text)
+	}
+}
+
+func TestFindThatRunsACommandIsASearchOnlyIfTheCommandIs(t *testing.T) {
+	for _, text := range []string{
+		`Bash find . -name '*.go' -exec frobnicate {} \;`,
+		`Bash find . -name '*.go' -execdir frobnicate {} +`,
+		`Bash find . -name '*.go' -ok frobnicate {} \;`,
+		`Bash find . -name '*.go' -okdir frobnicate {} ';'`,
+		`Bash find . -name '*.go' -exec grep x {} \; -exec frobnicate {} \;`,
+	} {
+		if searchOnly(t, schema.TierInvocation, text, "frobnicate") {
+			t.Errorf("%q ran the query and is marked as a search", text)
+		}
+	}
+	for _, text := range []string{
+		`Bash find . -name '*.go' -exec grep frobnicate {} \;`,
+		`Bash find . -name '*.go' -exec grep -l frobnicate {} +`,
+	} {
+		if !searchOnly(t, schema.TierInvocation, text, "frobnicate") {
+			t.Errorf("%q searched for the query and is not marked", text)
+		}
+	}
+}
