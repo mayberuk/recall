@@ -68,6 +68,10 @@ type meta struct {
 	// no tail.
 	Tails map[string]tierState `json:"tails,omitempty"`
 
+	// Owed is the transcripts an older decoder may have read that this one has
+	// not read whole yet. Their turns keep that decoder's authors until then.
+	Owed []string `json:"owed,omitempty"`
+
 	// Keys records the key index over the base files. Turns counts its records.
 	Keys *tierState `json:"keys,omitempty"`
 }

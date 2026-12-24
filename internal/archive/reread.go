@@ -1,20 +1,56 @@
 package archive
 
 import (
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/mayberuk/recall/internal/schema"
 )
 
-// Stale reports an archive with turns in it that an older decoder wrote, which
-// the next Update rereads.
+// Stale reports an archive with turns an older decoder wrote that the next
+// Update can reread.
 func (s *Store) Stale() bool {
 	m, ok := s.loadMeta()
-	if ok && m.Decoder >= decoderVersion {
+	if !ok || m.Decoder < decoderVersion {
+		return s.holdsTurns()
+	}
+	return slices.ContainsFunc(m.Owed, func(rel string) bool {
+		return readable(filepath.Join(s.root, filepath.FromSlash(rel)))
+	})
+}
+
+// owedFiles is meta.Owed as this run starts. An older archive owes every file
+// its cursor names and every file on disk.
+func owedFiles(prev meta, older bool, marks map[string]int64, sources []source) map[string]bool {
+	owed := map[string]bool{}
+	if !older {
+		for _, rel := range prev.Owed {
+			owed[rel] = true
+		}
+		return owed
+	}
+	for rel := range marks {
+		owed[rel] = true
+	}
+	for _, src := range sources {
+		owed[src.rel] = true
+	}
+	return owed
+}
+
+// readable reads the file through, so that one with a bad block is not taken
+// for one that can be reread.
+func readable(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
 		return false
 	}
-	return s.holdsTurns()
+	defer func() { _ = f.Close() }()
+	_, err = io.Copy(io.Discard, f)
+	return err == nil
 }
 
 func (s *Store) holdsTurns() bool {

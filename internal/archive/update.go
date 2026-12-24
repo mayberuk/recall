@@ -203,8 +203,8 @@ func (s *Store) update() (Result, error) {
 		was = marksets{}
 		res.Rebuilt = true
 	}
-	reread := prev.Decoder < decoderVersion && s.holdsTurns()
-	if reread {
+	older := prev.Decoder < decoderVersion && s.holdsTurns()
+	if older {
 		was = marksets{}
 	}
 
@@ -222,6 +222,24 @@ func (s *Store) update() (Result, error) {
 	}
 
 	live, cov := s.stat(sources, &res)
+	owed := owedFiles(prev, older, marks, sources)
+	reread := older && len(live) > 0
+	if !older {
+		// A file still owed and still unreadable is left out, so that it does
+		// not cost every run a write.
+		live = slices.DeleteFunc(live, func(src source) bool {
+			if !owed[src.rel] {
+				return false
+			}
+			if !readable(src.path) {
+				res.Unreadable = append(res.Unreadable, src.rel)
+				return true
+			}
+			delete(was.mark, src.rel)
+			reread = true
+			return false
+		})
+	}
 	jobs, now := split(live, was)
 	res.FilesSkipped = len(now.mark)
 
@@ -258,9 +276,10 @@ func (s *Store) update() (Result, error) {
 	}
 
 	in := s.intake(st)
-	in.reread, in.places = reread, places
+	in.reread, in.places, in.owed = reread, places, owed
 	defer in.fresh.close()
 	err = s.readAll(jobs, func(i int, b batch) error {
+		in.whole = jobs[i].from == 0
 		if err := in.take(b.arrivals); err != nil {
 			return err
 		}
@@ -277,6 +296,11 @@ func (s *Store) update() (Result, error) {
 				return nil
 			}
 			res.Unreadable = append(res.Unreadable, j.src.rel)
+			if in.owed[j.src.rel] {
+				return nil
+			}
+		} else if in.reread && j.from == 0 {
+			delete(in.owed, j.src.rel)
 		}
 		if j.from == 0 {
 			res.FilesWhole++
@@ -326,6 +350,12 @@ type intakeOf struct {
 	reread bool
 	places map[sessionDir]string
 
+	// owed is what meta.Owed becomes.
+	owed map[string]bool
+
+	// whole is set while the file being folded in is read from its start.
+	whole bool
+
 	// repos memoizes the injected resolver, which shells out to git: 144
 	// distinct cwd values carry about 266,000 records between them.
 	repos map[string]string
@@ -365,8 +395,9 @@ func (in *intakeOf) take(list []arrival) error {
 				if _, met := in.seen[key]; met {
 					in.collapsed++
 					skip = true
+				} else {
+					in.seen[key] = authorCode(e.Author)
 				}
-				in.seen[key] = authorCode(e.Author)
 			}
 		}
 		if skip {
@@ -385,14 +416,25 @@ func (in *intakeOf) take(list []arrival) error {
 		in.added++
 		// A turn that arrived with an identity keeps it: a decoder that read one
 		// out of the transcript knows more than a walk from the cwd can.
+		placed := false
 		if e.Repo == "" {
 			e.Repo = in.places[sessionDir{e.Session, e.CWD}]
+			placed = e.Repo != ""
 		}
 		if e.Repo == "" {
 			e.Repo = in.repo(e.CWD)
 		}
 		if e.UUID == "" {
 			got, err := in.holdsFrame(&list[i])
+			// A session filed under two repos keeps each turn's own.
+			if now := ""; placed && !got && err == nil {
+				if now = in.repo(e.CWD); now != e.Repo {
+					was := e.Repo
+					e.Repo = now
+					got, err = in.holdsFrame(&list[i])
+					e.Repo = was
+				}
+			}
 			if err != nil {
 				return err
 			}
@@ -423,14 +465,19 @@ func (in *intakeOf) holdsFrame(a *arrival) (bool, error) {
 	return in.holdsAs(*a.whole)
 }
 
-// holdsAs reports whether the frame of e is archived. On a reread it also
-// counts under another author: a turn with no uuid cannot be updated in place,
-// and must not be stored a second time.
+// holdsAs reports whether the frame of e is archived. On a whole read it also
+// counts under another author: an earlier decoder may have archived the turn,
+// and a turn with no uuid cannot be updated in place.
 func (in *intakeOf) holdsAs(e entry) (bool, error) {
 	in.frame = appendEntry(in.frame[:0], &e)
 	got, err := in.held.holdsFrame(digestBytes(in.frame))
-	if got || err != nil || !in.reread {
+	if got || err != nil || !in.whole {
 		return got, err
+	}
+	// No archived turn of the session means no frame to find, which spares a
+	// first build the other five.
+	if had, err := in.held.holdsSession(digestString(e.Session)); !had {
+		return false, err
 	}
 	for _, a := range authorCodes[1:] {
 		e.Author = a
@@ -527,6 +574,13 @@ func (h *held) holdsRecord(d digest) (bool, error) {
 		return true, nil
 	}
 	return h.base.holds(recordKeys, d)
+}
+
+func (h *held) holdsSession(d digest) (bool, error) {
+	if h.newer[d] {
+		return true, nil
+	}
+	return h.base.holds(sessionKeys, d)
 }
 
 func (h *held) holdsFrame(d digest) (bool, error) {
@@ -1114,6 +1168,7 @@ func (s *Store) commit(res Result, cov Coverage, prev meta, in *intakeOf, now ma
 	next := prev
 	next.Version = formatVersion
 	next.Decoder = decoderVersion
+	next.Owed = slices.Sorted(maps.Keys(in.owed))
 	var folded []schema.Tier
 	if rewrite {
 		in.fresh.settle()
@@ -1382,5 +1437,5 @@ func sameMeta(a, b meta) bool {
 		!maps.Equal(a.Tiers, b.Tiers) {
 		return false
 	}
-	return maps.Equal(a.MTimes, b.MTimes) && maps.Equal(a.Oldest, b.Oldest)
+	return slices.Equal(a.Owed, b.Owed) && maps.Equal(a.MTimes, b.MTimes) && maps.Equal(a.Oldest, b.Oldest)
 }

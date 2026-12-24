@@ -32,7 +32,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   its searches, as a Claude Code one is.
 - **The first command after upgrading takes longer, once.** It reads the transcripts still on disk
   again, so that past sessions get the changes above, and says so on stderr. A turn whose
-  transcript is gone is left exactly as it was.
+  transcript is gone is left exactly as it was. A transcript that cannot be read then, or a
+  session folder that is not there, is read once it can be.
 - **Codex's injected instructions are no longer yours.** `AGENTS.md`, the environment block and
   skill bodies are filed as `system`. Rollouts from Codex 0.72 carry nothing to tell them apart
   and are unchanged.

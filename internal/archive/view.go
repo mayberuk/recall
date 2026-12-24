@@ -99,7 +99,8 @@ func (f *tierFile) close() error {
 // update reads again. The tail is opened before the base. An update that folds
 // the tail writes the new base before it removes the tail, so this order sees
 // either the old pair, or the old tail with the new base, whose overlap a merged
-// read drops; never the old base with the tail already gone.
+// read drops, even where a reread gave the base another author; never the old
+// base with the tail already gone.
 func (s *Store) openTier(tier schema.Tier) (*tierFile, error) {
 	f := &tierFile{store: s, tier: tier}
 	fail := func() (*tierFile, error) {
@@ -395,9 +396,9 @@ func (in *intake) take(at int64) {
 }
 
 // interleave merges a base stretch and a tail stretch into the order one sorted
-// file of both would have. A tail turn identical to a base turn is dropped, as
-// a fold would drop it: a view that opened the tail before a fold and the base
-// after it holds both.
+// file of both would have. A tail turn the base also holds is dropped, as a fold
+// would drop it: a view that opened the tail before a fold and the base after it
+// holds both.
 func (in *intake) interleave(base, tail *decoder) bool {
 	var x, y entry
 	atX, okX := base.nextEntry(&x)
@@ -411,6 +412,9 @@ func (in *intake) interleave(base, tail *decoder) bool {
 			c = -1
 		default:
 			c = compare(&x, &y)
+			if c != 0 && authorApart(&x, &y) {
+				c = 0
+			}
 		}
 		if c <= 0 {
 			*in.slot() = x.Turn
@@ -425,6 +429,17 @@ func (in *intake) interleave(base, tail *decoder) bool {
 		}
 	}
 	return !base.f.bad && !tail.f.bad
+}
+
+// authorApart reports one turn with a uuid held under two authors, which a
+// reread leaves in a new base and an old tail.
+func authorApart(a, b *entry) bool {
+	if a.UUID == "" || a.Author == b.Author {
+		return false
+	}
+	other := *b
+	other.Author = a.Author
+	return compare(a, &other) == 0
 }
 
 // Walk visits every turn in corpus order on the calling goroutine, until fn
