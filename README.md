@@ -198,8 +198,8 @@ and 48 MB for a server at rest.
 ### On a corpus you can reproduce
 
 Every figure below comes from a corpus generated from a fixed seed rather than from anyone's
-session store, so `make bench` on your machine measures the same bytes. **Small** is 5.1 MB of
-transcript across 17 files (2,972 turns); **medium** is 51.4 MB across 56 files (29,564 turns).
+session store, so `make bench` on your machine measures the same bytes. **Small** is 5.2 MB of
+transcript across 17 files (2,972 turns); **medium** is 52.0 MB across 56 files (29,564 turns).
 
 The whole binary, invoked end to end (process start, freshness check, search, render, exit):
 
@@ -218,7 +218,7 @@ The whole binary, invoked end to end (process start, freshness check, search, re
 Most of those milliseconds are process start and reading the archive. The search itself is the
 small part:
 
-| Over the loaded 51.4 MB corpus | time | memory | allocations |
+| Over the loaded 52.0 MB corpus | time | memory | allocations |
 |---|---:|---:|---:|
 | scan, single term | **0.24 ms** | 767 KB | 559 |
 | scan, phrase | 0.39 ms | 802 KB | 654 |
@@ -228,7 +228,7 @@ small part:
 | load turns, conversation tier | 0.35 ms | 476 KB | 38 |
 | load turns, every tier | 1.57 ms | 739 KB | 63 |
 
-Finding a term across 51 MB of transcript costs **559 allocations**. That is what having no index
+Finding a term across 52 MB of transcript costs **559 allocations**. That is what having no index
 buys: no B-tree to walk, no posting lists to merge, nothing to hold in sync with the corpus.
 
 ### The thresholds it has to clear

@@ -108,7 +108,7 @@ Real, and usable in marketing without qualification:
 - `scripts/demo.sh`: builds a fixed corpus and runs every command the README quotes, so every
   output block in the docs is reproducible rather than illustrative.
 - Headline measured figures: conversation-tier `find` 47 ms end to end on a real 6.15 GB store;
-  0.24 ms for the scan itself on a seeded 51.4 MB corpus, at 559 allocations and 767 KB. The site's
+  0.24 ms for the scan itself on a seeded 52.0 MB corpus, at 559 allocations and 767 KB. The site's
   front page still quotes the earlier 30 ms on a 1.52 GB store.
 - Shipped v1.1.0 with seven signed release assets and a green CI history.
 
