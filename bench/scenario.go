@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"syscall"
 	"time"
@@ -117,6 +118,9 @@ func (s Scenario) Run(binary string, env []string) (Measurement, error) {
 	cmd.Stdout = &out
 	cmd.Stderr = &errOut
 
+	if err := forgetPeak(); err != nil {
+		return Measurement{}, fmt.Errorf("bench: scenario %q: %w", s.Name, err)
+	}
 	start := time.Now()
 	err := cmd.Run()
 	took := time.Since(start)
@@ -137,6 +141,42 @@ func (s Scenario) Run(binary string, env []string) (Measurement, error) {
 		OutBytes:  out.Len(),
 		PeakBytes: peakBytes(cmd.ProcessState),
 	}, nil
+}
+
+// parentLimit sits between the 8 MB a benchrun holds before it loads a corpus
+// and the 11 MB the smallest search takes.
+const parentLimit = 10 << 20
+
+// forgetPeak makes this process's peak what it holds now, and refuses when that
+// is still enough to hide a scenario's: on Linux a child's peak starts at its
+// parent's.
+func forgetPeak() error {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	if err := resetPeak(); err != nil {
+		return err
+	}
+	statm, err := os.ReadFile("/proc/self/statm")
+	if err != nil {
+		return err
+	}
+	var size, resident int64
+	if _, err := fmt.Sscan(string(statm), &size, &resident); err != nil {
+		return fmt.Errorf("cannot read /proc/self/statm: %w", err)
+	}
+	if held := resident * int64(os.Getpagesize()); held > parentLimit {
+		return fmt.Errorf("this process holds %d MB, which every peak below would include", held>>20)
+	}
+	return nil
+}
+
+func resetPeak() error {
+	debug.FreeOSMemory()
+	if err := os.WriteFile("/proc/self/clear_refs", []byte("5"), 0); err != nil {
+		return fmt.Errorf("cannot reset the peak a child would inherit: %w", err)
+	}
+	return nil
 }
 
 // peakBytes is the process's high-water resident set. Linux reports it in

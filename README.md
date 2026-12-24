@@ -168,27 +168,28 @@ attachments. Searching that 3% is quick enough that there is nothing left for an
 
 ### On a real session store
 
-| Query, end to end (process start → rendered output) | 1.0.0 | now |
-|---|---:|---:|
-| `find` over the conversation tier | 88 ms | **30 ms** |
-| `find` over every tier, tool output included | 460 ms | **93 ms** |
-| a miss over every tier (the expensive path) | 549 ms | **113 ms** |
+| Query, end to end (process start → rendered output) | 1.0.0 | 1.5.0 | now |
+|---|---:|---:|---:|
+| `find` over the conversation tier | 1,050 ms | 105 ms | **47 ms** |
+| `find` over every tier, tool output included | 2,080 ms | 211 ms | **75 ms** |
+| a miss over every tier (the expensive path) | 2,040 ms | 253 ms | **86 ms** |
 
-*143 sessions · 192,000 turns · 1.52 GB · AMD Ryzen 7 5700X3D.*
+*2,986 Claude Code sessions · 388,000 turns · 6.15 GB · AMD Ryzen 9 9950X3D · median of 40 runs, 7 for
+1.0.0, with the archive already in the page cache.*
 
-### Memory stays flat
+### Memory stays small
 
 A search reads the archive in 256 KB blocks into buffers it reuses, notes where the matches are,
-and reads back only the turns it prints. So the archive can grow and the memory does not:
+and reads back only the turns it prints. So memory grows far more slowly than the archive:
 
-| Peak memory | 1.4 GB archive | 5.3 GB archive |
-|---|---:|---:|
-| `find`, conversation tier | 51 MB | **58 MB** |
-| `find`, tool output included | 56 MB | 58 MB |
-| `find a --results --tools`, which matches nearly every turn | 78 MB | 189 MB |
-| `recall mcp serve`, idle | 21 MB | |
+| Peak memory | 1.4 GB archive | 5.3 GB archive | 9.9 GB archive |
+|---|---:|---:|---:|
+| `find`, conversation tier | 51 MB | 58 MB | **105 MB** |
+| `find`, tool output included | 56 MB | 58 MB | |
+| `find a --results --tools`, which matches nearly every turn | 78 MB | 189 MB | |
+| `recall mcp serve`, idle | 21 MB | | |
 
-*421,600 turns in the first; 32 cores, and fewer cores take less.* The first build of the archive is
+*421,600 turns in the first, 2.9 million in the last; 32 cores, and fewer cores take less.* The first build of the archive is
 the largest thing recall does: about 400 MB for a 5.2 GB session store. `tests/memory` holds all of
 these to fixed limits in CI, and proves it can fail by running 1.5.0 against them: 100 MB for a search,
 256 MB for one that matches every turn, 128 MB for an update, 512 MB for a first build or `doctor`,
@@ -204,28 +205,30 @@ The whole binary, invoked end to end (process start, freshness check, search, re
 
 | command | small | medium |
 |---|---:|---:|
-| `recall find` | 4.0 ms | **8.5 ms** |
-| `recall find --all` (every repo on the machine) | 3.9 ms | 8.2 ms |
-| `recall find --results` (tool output too) | 6.3 ms | 16.3 ms |
-| `recall turns` | 3.8 ms | 7.8 ms |
-| `recall show` | 3.7 ms | 7.7 ms |
-| `recall when` | 3.7 ms | 7.9 ms |
-| `recall guide` | 2.7 ms | 2.7 ms |
+| `recall find` | 1.8 ms | **2.7 ms** |
+| `recall find --all` (every repo on the machine) | 1.7 ms | 3.2 ms |
+| `recall find --results` (tool output too) | 3.3 ms | 4.9 ms |
+| `recall turns` | 1.5 ms | 2.5 ms |
+| `recall show` | 2.1 ms | 3.1 ms |
+| `recall when` | 1.6 ms | 2.4 ms |
+| `recall guide` | 1.1 ms | 1.2 ms |
+
+*AMD Ryzen 9 9950X3D, like the two tables below.*
 
 Most of those milliseconds are process start and reading the archive. The search itself is the
 small part:
 
 | Over the loaded 51.4 MB corpus | time | memory | allocations |
 |---|---:|---:|---:|
-| scan, single term | **0.34 ms** | 47 KB | 261 |
-| scan, phrase | 0.48 ms | 211 KB | 345 |
-| scan, two terms in conjunction | 3.24 ms | 28 MB | 526 |
-| scan, a miss: every byte read, nothing found | 2.41 ms | 115 KB | 378 |
-| freshness check, nothing changed on disk | 0.47 ms | 169 KB | 889 |
-| load turns, conversation tier | 1.00 ms | 8.7 MB | 30 |
-| load turns, every tier | 4.99 ms | 51 MB | 95 |
+| scan, single term | **0.24 ms** | 767 KB | 559 |
+| scan, phrase | 0.39 ms | 802 KB | 654 |
+| scan, two terms in conjunction | 0.82 ms | 5.5 MB | 785 |
+| scan, a miss: every byte read, nothing found | 1.36 ms | 817 KB | 662 |
+| freshness check, nothing changed on disk | 0.41 ms | 419 KB | 992 |
+| load turns, conversation tier | 0.35 ms | 476 KB | 38 |
+| load turns, every tier | 1.57 ms | 739 KB | 63 |
 
-Finding a term across 51 MB of transcript costs **261 allocations**. That is what having no index
+Finding a term across 51 MB of transcript costs **559 allocations**. That is what having no index
 buys: no B-tree to walk, no posting lists to merge, nothing to hold in sync with the corpus.
 
 ### The thresholds it has to clear
@@ -237,13 +240,13 @@ wobbled.
 
 | gate (medium corpus) | limit | measured |
 |---|---:|---:|
-| `find`, conversation tier | 250 ms | 0.3 ms |
-| `find`, all tiers | 1200 ms | 0.8 ms |
-| archive load, conversation tier | 195 ms | 1.3 ms |
-| archive load, all tiers | 890 ms | 5.7 ms |
-| incremental archive update | 1500 ms | 0.6 ms |
-| cold strip of the whole corpus | 4000 ms | 185.3 ms |
-| cold archive build | 4000 ms | 467.5 ms |
+| `find`, conversation tier | 250 ms | 0.4 ms |
+| `find`, all tiers | 1200 ms | 1.4 ms |
+| archive load, conversation tier | 195 ms | 0.2 ms |
+| archive load, all tiers | 890 ms | 0.6 ms |
+| incremental archive update | 1500 ms | 0.4 ms |
+| cold strip of the whole corpus | 4000 ms | 110.7 ms |
+| cold archive build | 4000 ms | 106.0 ms |
 
 Allocation counts are gated separately, against a committed baseline, because they are the same
 number on any machine where a nanosecond is not. `make bench-compare` fails on a 2% regression.
