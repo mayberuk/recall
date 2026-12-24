@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -300,5 +301,30 @@ func forgetDecoders(t *testing.T, home string) {
 	})
 	if err != nil || rewritten == 0 {
 		t.Fatalf("rewrote %d metadata files: %v", rewritten, err)
+	}
+}
+
+func TestCodexCommandOutputIsSearchedOnlyWhenAskedFor(t *testing.T) {
+	twoAgents(t)
+	rollout := filepath.Join(os.Getenv("CODEX_HOME"), "sessions", "2026", "12", "20",
+		"rollout-2026-12-20T10-00-00-"+codexSess+".jsonl")
+	f, err := os.OpenFile(rollout, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteString(`{"type":"response_item","timestamp":"2026-12-20T11:00:02.000Z","payload":{"type":"custom_tool_call","name":"exec","call_id":"call_1","input":"true"}}` + "\n" +
+		`{"type":"response_item","timestamp":"2026-12-20T11:00:03.000Z","payload":{"type":"custom_tool_call_output","call_id":"call_1","output":[{"type":"input_text","text":"wombat in the build log"}]}}` + "\n")
+	if err := errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	if out, _, _ := callFind(t, "wombat", "--all", "--ids"); out != "" {
+		t.Errorf("an ordinary search reads tool output: %q", out)
+	}
+	if got, want := answered(findJSON(t, "wombat", "--results")), []string{codexSess + " codex"}; !slices.Equal(got, want) {
+		t.Errorf("--results answered %q, want %q", got, want)
+	}
+	if got, want := answered(findJSON(t, "call_1", "--tools")), []string{codexSess + " codex"}; !slices.Equal(got, want) {
+		t.Errorf("--tools answered %q, want %q", got, want)
 	}
 }

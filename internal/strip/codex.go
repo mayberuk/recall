@@ -28,6 +28,8 @@ const (
 	codexMessage            = "message"
 	codexFunctionCall       = "function_call"
 	codexFunctionCallOutput = "function_call_output"
+	codexCustomToolCall     = "custom_tool_call"
+	codexCustomToolOutput   = "custom_tool_call_output"
 	codexReasoning          = "reasoning"
 )
 
@@ -241,12 +243,14 @@ func (d *codexDecoder) responseItem(payload jsonl.Value) codexPart {
 	switch typ {
 	case codexMessage:
 		return codexPart{schema.TierConversation, codexAuthor(payload), codexText(payload)}
-	case codexFunctionCall:
+	case codexFunctionCall, codexCustomToolCall:
 		// The arguments are the payload the invocation tier exists to leave
 		// behind: whole file bodies and command scripts, none of it words.
 		return codexPart{schema.TierInvocation, schema.AuthorAssistant, codexSignature(payload)}
 	case codexFunctionCallOutput:
 		return codexPart{schema.TierResult, schema.AuthorSystem, payload.Get("output").String()}
+	case codexCustomToolOutput:
+		return codexPart{schema.TierResult, schema.AuthorSystem, codexCustomOutput(payload)}
 	case codexReasoning:
 		// encrypted_content is the model's thinking and is not readable, and
 		// the summary beside it is empty, so there is nothing to search.
@@ -348,8 +352,24 @@ func codexText(payload jsonl.Value) string {
 	return strings.Join(texts, "\n\n")
 }
 
+// codexCustomOutput is a custom tool's output: a string, or content blocks
+// whose images carry no text.
+func codexCustomOutput(payload jsonl.Value) string {
+	out := payload.Get("output")
+	if !out.IsArray() {
+		return out.String()
+	}
+	var texts []string
+	for _, b := range out.Array() {
+		if t := b.Get("text").String(); t != "" {
+			texts = append(texts, t)
+		}
+	}
+	return strings.Join(texts, "\n\n")
+}
+
 // codexSignature identifies a tool call without its arguments: the name, and
-// the call_id its separate function_call_output record carries back.
+// the call_id its separate output record carries back.
 func codexSignature(payload jsonl.Value) string {
 	name := payload.Get("name").String()
 	if id := payload.Get("call_id").String(); id != "" && name != "" {
