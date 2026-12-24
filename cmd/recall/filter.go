@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -34,6 +35,19 @@ var relativeUnits = map[byte]time.Duration{
 	'y': 365 * 24 * time.Hour,
 }
 
+// whenLayouts are the dates and times parseWhen reads. One without a zone is
+// UTC, like every time recall prints.
+var whenLayouts = []string{
+	time.RFC3339,
+	"2006-01-02T15:04Z07:00",
+	"2006-01-02T15:04:05",
+	"2006-01-02T15:04",
+	"2006-01-02 15:04:05",
+	"2006-01-02 15:04",
+	"2006-01-02",
+	"2006-01",
+}
+
 // parseWhen reads either a relative age (`2w`, `3d`, `12h`) or a date. Relative
 // forms are subtracted from now, which is what makes `--since 2w` mean the last
 // two weeks rather than a fortnight after the epoch.
@@ -45,18 +59,32 @@ func parseWhen(flag, v string, now time.Time) (time.Time, error) {
 	if d, ok := relative(v); ok {
 		return now.Add(-d), nil
 	}
-	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02 15:04", "2006-01-02", "2006-01"} {
+	for _, layout := range whenLayouts {
 		if t, err := time.Parse(layout, v); err == nil {
 			return t, nil
 		}
 	}
 	return time.Time{}, fperr.New(fperr.ArgError,
-		"%s takes an age like 2w, 3d or 12h, or a date like 2026-08-01, got %q", flag, v)
+		"%s takes an age like 2w, 3d, 12h or 45min, a date like 2026-08-01, or a UTC time like 2026-08-01T09:30, got %q", flag, v)
+}
+
+// stamp is t in a form parseWhen reads back, so a footer can be pasted.
+func stamp(t time.Time) string {
+	t = t.UTC()
+	if t.Equal(t.Truncate(24 * time.Hour)) {
+		return t.Format("2006-01-02")
+	}
+	return t.Format("2006-01-02T15:04")
 }
 
 func relative(v string) (time.Duration, bool) {
 	if len(v) < 2 {
 		return 0, false
+	}
+	// "m" is months, so minutes are spelled out.
+	if minutes, ok := strings.CutSuffix(strings.ToLower(v), "min"); ok {
+		n, err := strconv.Atoi(minutes)
+		return time.Duration(n) * time.Minute, err == nil && n >= 0
 	}
 	unit, ok := relativeUnits[v[len(v)-1]|0x20]
 	if !ok {
@@ -81,9 +109,11 @@ func parseAuthor(v string) (schema.Author, error) {
 		return schema.AuthorAgent, nil
 	case schema.AuthorSystem:
 		return schema.AuthorSystem, nil
+	case schema.AuthorUnknown:
+		return schema.AuthorUnknown, nil
 	default:
 		return "", fperr.New(fperr.ArgError,
-			"--author takes human, assistant, agent or system, got %q", v)
+			"--author takes human, assistant, agent, system or unknown, got %q", v)
 	}
 }
 
@@ -102,13 +132,15 @@ type filter struct {
 	branch  string
 	agent   string
 	session string
-	since   time.Time
-	until   time.Time
+	// sessions replaces the session prefix when --session named a RuCode thread.
+	sessions map[string]bool
+	since    time.Time
+	until    time.Time
 
-	// self is the session doing the asking. Asking what happened before and
-	// getting your own session back is worse than useless, so it is excluded by
-	// default; --include-self clears this.
-	self string
+	// selves are the sessions doing the asking. Asking what happened before and
+	// getting your own session back is worse than useless, so they are excluded
+	// by default; --include-self clears this.
+	selves []string
 
 	// dropRecall drops recall's own recorded command lines and output. The tool
 	// reads the transcripts it is itself recorded in, so its results rank top
@@ -121,10 +153,10 @@ type filter struct {
 	dropped *dropCounts
 }
 
-type drops struct{ self, recall int }
+type drops struct{ self, recall, unknown int }
 
 // dropCounts is drops as the scan's parallel workers bump it.
-type dropCounts struct{ self, recall atomic.Int64 }
+type dropCounts struct{ self, recall, unknown atomic.Int64 }
 
 // snapshot is what the exclusions have removed so far, from every search that was
 // given keep.
@@ -132,12 +164,16 @@ func (f filter) snapshot() drops {
 	if f.dropped == nil {
 		return drops{}
 	}
-	return drops{self: int(f.dropped.self.Load()), recall: int(f.dropped.recall.Load())}
+	return drops{
+		self:    int(f.dropped.self.Load()),
+		recall:  int(f.dropped.recall.Load()),
+		unknown: int(f.dropped.unknown.Load()),
+	}
 }
 
 func (f filter) empty() bool {
 	return f.author == "" && f.branch == "" && f.agent == "" && f.session == "" &&
-		f.since.IsZero() && f.until.IsZero() && f.self == "" && !f.dropRecall
+		f.since.IsZero() && f.until.IsZero() && len(f.selves) == 0 && !f.dropRecall
 }
 
 // keep is the predicate handed to the scanner, or nil when nothing narrows. It
@@ -163,36 +199,47 @@ func (f *filter) again() func(*schema.Turn) bool {
 
 func (f *filter) accepts(dropped *dropCounts) func(*schema.Turn) bool {
 	return func(t *schema.Turn) bool {
-		switch {
-		case f.author != "" && t.Author != f.author:
-			return false
-		case f.branch != "" && !strings.EqualFold(t.Branch, f.branch):
-			return false
-		case f.agent != "" && !strings.Contains(strings.ToLower(t.Agent), strings.ToLower(f.agent)):
-			return false
-		case f.session != "" && !strings.HasPrefix(t.Session, f.session):
-			return false
-		case f.self != "" && t.Session == f.self:
-			dropped.self.Add(1)
-			return false
-		case f.dropRecall && isRecallOutput(t):
-			dropped.recall.Add(1)
-			return false
+		if f.author == "" || t.Author == f.author {
+			return f.admits(t, dropped)
 		}
-		if (f.since.IsZero() && f.until.IsZero()) || t.TS == "" {
-			return true
+		// A message of unknown sender may be the user's own, so leaving it out of
+		// a human-only search is counted: only if nothing else would have.
+		if f.author == schema.AuthorHuman && t.Author == schema.AuthorUnknown && f.admits(t, &dropCounts{}) {
+			dropped.unknown.Add(1)
 		}
-		ts, err := time.Parse(time.RFC3339, t.TS)
-		if err != nil {
-			// An undated turn cannot be placed, and dropping it would be a
-			// false negative produced by a filter it was never tested against.
-			return true
-		}
-		if !f.since.IsZero() && ts.Before(f.since) {
-			return false
-		}
-		return f.until.IsZero() || !ts.After(f.until)
+		return false
 	}
+}
+
+// admits is every test but the author's.
+func (f *filter) admits(t *schema.Turn, dropped *dropCounts) bool {
+	switch {
+	case f.branch != "" && !strings.EqualFold(t.Branch, f.branch):
+		return false
+	case f.agent != "" && !strings.Contains(strings.ToLower(t.Agent), strings.ToLower(f.agent)):
+		return false
+	case f.session != "" && !f.inSession(t):
+		return false
+	case slices.Contains(f.selves, t.Session):
+		dropped.self.Add(1)
+		return false
+	case f.dropRecall && isRecallOutput(t):
+		dropped.recall.Add(1)
+		return false
+	}
+	if (f.since.IsZero() && f.until.IsZero()) || t.TS == "" {
+		return true
+	}
+	ts, err := time.Parse(time.RFC3339, t.TS)
+	if err != nil {
+		// An undated turn cannot be placed, and dropping it would be a
+		// false negative produced by a filter it was never tested against.
+		return true
+	}
+	if !f.since.IsZero() && ts.Before(f.since) {
+		return false
+	}
+	return f.until.IsZero() || !ts.After(f.until)
 }
 
 // recallVerbs are the command words that make a shell line a recall invocation.
@@ -245,10 +292,10 @@ func (f filter) limits(scannedTurns, totalTurns int) []render.Limit {
 		named = append(named, "--session "+f.session)
 	}
 	if !f.since.IsZero() {
-		named = append(named, "--since "+f.since.Format("2006-01-02"))
+		named = append(named, "--since "+stamp(f.since))
 	}
 	if !f.until.IsZero() {
-		named = append(named, "--until "+f.until.Format("2006-01-02"))
+		named = append(named, "--until "+stamp(f.until))
 	}
 	if len(named) == 0 {
 		return nil
@@ -261,8 +308,8 @@ func (f filter) limits(scannedTurns, totalTurns int) []render.Limit {
 	}}
 }
 
-// narrowings are the two exclusions recall applies without being asked. They
-// are reported as counts of what was skipped rather than as caps, because that
+// narrowings are the turns left out that the flags do not name. They are
+// reported as counts of what was skipped rather than as caps, because that
 // is the number that tells a caller whether to re-run with them off.
 func (d drops) narrowings() []string {
 	var out []string
@@ -273,6 +320,11 @@ func (d drops) narrowings() []string {
 	if d.recall > 0 {
 		out = append(out, fmt.Sprintf(
 			"%d turns of recall's own commands and output were skipped (--include-recall)", d.recall))
+	}
+	if d.unknown > 0 {
+		out = append(out, fmt.Sprintf(
+			"left out %d %s of unknown sender (--author unknown shows them)",
+			d.unknown, plural(d.unknown, "message", "messages")))
 	}
 	return out
 }

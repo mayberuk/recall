@@ -48,23 +48,41 @@ type tierFile struct {
 // It takes no lock. Each file is replaced by rename, so what is opened is always
 // one update's whole file; the order openTier opens them in covers the rest.
 func (g *Group) Open(want ...schema.Tier) (*View, error) {
-	v := &View{stores: len(g.stores)}
-	for _, s := range g.stores {
+	v := &View{files: make([]*tierFile, 0, len(g.stores)*len(tierFiles))}
+	for i := 0; i < len(g.stores); {
+		s := g.stores[i]
 		// Metadata read before this is read again if it changed, so a tail another
 		// process committed since is not skipped on the strength of an old hint.
 		if s.tailsKnown && s.metaChanged() {
 			s.loadMeta()
 		}
-		for _, tier := range filesFor(want) {
-			f, err := s.openTier(tier)
-			if err != nil {
+		opened := len(v.files)
+		if err := v.openStore(s, want); err != nil {
+			if !g.drop(s, err) {
 				_ = v.Close()
 				return nil, err
 			}
-			v.files = append(v.files, f)
+			for _, f := range v.files[opened:] {
+				_ = f.close()
+			}
+			v.files = v.files[:opened]
+			continue
 		}
+		v.stores++
+		i++
 	}
 	return v, nil
+}
+
+func (v *View) openStore(s *Store, want []schema.Tier) error {
+	for _, tier := range filesFor(want) {
+		f, err := s.openTier(tier)
+		if err != nil {
+			return err
+		}
+		v.files = append(v.files, f)
+	}
+	return nil
 }
 
 // View is Open for this store alone.
@@ -99,7 +117,8 @@ func (f *tierFile) close() error {
 // update reads again. The tail is opened before the base. An update that folds
 // the tail writes the new base before it removes the tail, so this order sees
 // either the old pair, or the old tail with the new base, whose overlap a merged
-// read drops; never the old base with the tail already gone.
+// read drops, even where a reread gave the base another author; never the old
+// base with the tail already gone.
 func (s *Store) openTier(tier schema.Tier) (*tierFile, error) {
 	f := &tierFile{store: s, tier: tier}
 	fail := func() (*tierFile, error) {
@@ -239,7 +258,10 @@ func (v *View) Blocks(keep func(repo string) bool) (*Blocks, error) {
 	for i, f := range v.files {
 		segs, err := f.plan(i, f.picked(keep))
 		if err != nil {
-			return nil, err
+			if !f.store.failures.setAside(f.store.agent, err) {
+				return nil, err
+			}
+			continue
 		}
 		b.segs = append(b.segs, segs...)
 	}
@@ -276,8 +298,27 @@ func (b *Blocks) Len() int { return len(b.segs) }
 // them, which is so when several stores are read as one. Walk gives that order.
 func (b *Blocks) Interleaved() bool { return b.v.stores > 1 }
 
-// Read fills dst with block i's turns.
+// Size is how many bytes block i takes up in its files.
+func (b *Blocks) Size(i int) int64 {
+	seg := &b.segs[i]
+	return seg.base.end - seg.base.off + seg.tail.end - seg.tail.off
+}
+
+// Read fills dst with block i's turns. A damaged block of a store the group can
+// do without reads as empty.
 func (b *Blocks) Read(i int, dst *schema.Batch) error {
+	err := b.read(i, dst)
+	if err == nil {
+		return nil
+	}
+	if s := b.v.files[b.segs[i].file].store; !s.failures.setAside(s.agent, err) {
+		return err
+	}
+	dst.Turns, dst.At = dst.Turns[:0], dst.At[:0]
+	return nil
+}
+
+func (b *Blocks) read(i int, dst *schema.Batch) error {
 	seg := &b.segs[i]
 	f := b.v.files[seg.file]
 	nb, nt := int(seg.base.end-seg.base.off), int(seg.tail.end-seg.tail.off)
@@ -395,9 +436,9 @@ func (in *intake) take(at int64) {
 }
 
 // interleave merges a base stretch and a tail stretch into the order one sorted
-// file of both would have. A tail turn identical to a base turn is dropped, as
-// a fold would drop it: a view that opened the tail before a fold and the base
-// after it holds both.
+// file of both would have. A tail turn the base also holds is dropped, as a fold
+// would drop it: a view that opened the tail before a fold and the base after it
+// holds both.
 func (in *intake) interleave(base, tail *decoder) bool {
 	var x, y entry
 	atX, okX := base.nextEntry(&x)
@@ -411,6 +452,9 @@ func (in *intake) interleave(base, tail *decoder) bool {
 			c = -1
 		default:
 			c = compare(&x, &y)
+			if c != 0 && authorApart(&x, &y) {
+				c = 0
+			}
 		}
 		if c <= 0 {
 			*in.slot() = x.Turn
@@ -425,6 +469,17 @@ func (in *intake) interleave(base, tail *decoder) bool {
 		}
 	}
 	return !base.f.bad && !tail.f.bad
+}
+
+// authorApart reports one turn with a uuid held under two authors, which a
+// reread leaves in a new base and an old tail.
+func authorApart(a, b *entry) bool {
+	if a.UUID == "" || a.Author == b.Author {
+		return false
+	}
+	other := *b
+	other.Author = a.Author
+	return compare(a, &other) == 0
 }
 
 // Walk visits every turn in corpus order on the calling goroutine, until fn

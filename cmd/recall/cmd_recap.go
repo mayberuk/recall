@@ -94,7 +94,7 @@ func init() {
 // from the store and the checkout; only the narrative is a model's, and the
 // prompt forbids it from stating status — a recap that misstates state is worse
 // than none, so state has exactly one source.
-func recap(args []string, out io.Writer) error {
+func recap(args []string, out io.Writer) (err error) {
 	cmd := newRecapCmd()
 	words, err := parseArgs(cmd.fs, args)
 	if err != nil {
@@ -124,6 +124,7 @@ func recap(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	defer c.finish(&err)
 	if len(turns) == 0 {
 		return fperr.New(fperr.NotFound, "session %s has no conversation turns to recap", id)
 	}
@@ -191,6 +192,13 @@ func recap(args []string, out io.Writer) error {
 	return nil
 }
 
+// finishIfFailed is finish for a path that returns no corpus to finish later.
+func finishIfFailed(c *corpus, err *error) {
+	if *err != nil {
+		c.finish(err)
+	}
+}
+
 // recapSession picks the session to recap and reads it, along with the footer's
 // account of the choice when none was named. The archive is closed again before
 // it returns: the model command that follows can take minutes.
@@ -201,19 +209,21 @@ func recapSession(cmd *recapCmd, words []string) (id string, turns []schema.Turn
 			return "", nil, "", nil, err
 		}
 		defer c.close()
-		found, err := resolveSession(c.src, words[0])
+		defer finishIfFailed(c, &err)
+		found, err := c.lookupSession(words[0])
 		if err != nil {
 			return "", nil, "", nil, err
 		}
 		turns, err = recapTurns(c.src, found.id, found.holds)
-		return found.id, turns, "", c, err
+		return found.id, turns, c.threadNote, c, err
 	}
 	scope := scopeOf(&searchFlags{SearchFlags: SearchFlags{All: cmd.all, Repo: cmd.repo}})
 	if c, err = openCorpus(cmd.noUpdate, tiers, &scope); err != nil {
 		return "", nil, "", nil, err
 	}
 	defer c.close()
-	selves := recapCallers(cmd.includeSelf)
+	defer finishIfFailed(c, &err)
+	selves := callingSessions(cmd.includeSelf)
 	if id, err = newestSession(c.src, selves...); err != nil {
 		return "", nil, "", nil, err
 	}
@@ -247,27 +257,6 @@ func scopeWords(sc render.Scope) string {
 	}
 }
 
-// recapCallerEnv are the variables the agents set to their own session id.
-// search.go's callingSession reads only the first, which is right for the verbs
-// that search a Claude Code store; a recap may name a Codex session.
-var recapCallerEnv = []string{"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID"}
-
-// recapCallers is every session id the caller's environment names. A Codex
-// process started from a Claude Code one inherits both, and the one it runs is
-// the Codex thread, so a single id is not enough to leave the caller out.
-func recapCallers(include bool) []string {
-	if include {
-		return nil
-	}
-	var ids []string
-	for _, k := range recapCallerEnv {
-		if v := os.Getenv(k); v != "" && !slices.Contains(ids, v) {
-			ids = append(ids, v)
-		}
-	}
-	return ids
-}
-
 // recapPickNote is the footer's account of how a session was chosen with none
 // named. It claims an exclusion only when a caller id was found to exclude.
 func recapPickNote(sc render.Scope, include bool, selves []string) string {
@@ -278,13 +267,13 @@ func recapPickNote(sc render.Scope, include bool, selves []string) string {
 	case len(selves) > 0:
 		return base + " other than the calling session"
 	}
-	return base + "; the calling session could not be detected (none of " + strings.Join(recapCallerEnv, ", ") +
+	return base + "; the calling session could not be detected (none of " + strings.Join(callerEnv, ", ") +
 		" is set), so it may be the one recapped"
 }
 
-// isSubagent is a turn that is not on the main thread. A Codex rollout names its
-// subagent, a Claude Code sidechain record does not; both are told apart here.
-func isSubagent(t schema.Turn) bool { return t.Agent != "" || t.Author == schema.AuthorAgent }
+// isSubagent is a turn that is not on the main thread. Its author does not say:
+// another agent's message to the main session is an agent's too, and unnamed.
+func isSubagent(t schema.Turn) bool { return t.Agent != "" }
 
 const recapStampLayout = "2006-01-02T15:04:05.000Z"
 
@@ -295,17 +284,24 @@ func instant(ts string) (time.Time, bool) {
 	return at, err == nil
 }
 
-// isDialogue is a turn recapFacts counts as conversation: the user's own words
-// or the main agent's, not a subagent's, a system record or a context block the
-// harness recorded as the user's.
+// fromUser is a message on the user's side of the conversation: typed, or
+// delivered through a tool that records no sender.
+func fromUser(a schema.Author) bool { return a == schema.AuthorHuman || a == schema.AuthorUnknown }
+
+// asks is a message that gives the session something to do.
+func asks(a schema.Author) bool { return fromUser(a) || a == schema.AuthorAgent }
+
+// isDialogue is a turn recapFacts counts as conversation: a message to the main
+// agent or its reply, not a subagent's turn, a system record or a context block
+// the harness recorded as the user's.
 func isDialogue(t schema.Turn) bool {
 	switch {
 	case isSubagent(t):
 		return false
-	case t.Author == schema.AuthorHuman:
+	case fromUser(t.Author):
 		return !isContextWrapper(t.Text)
 	}
-	return t.Author == schema.AuthorAssistant
+	return t.Author == schema.AuthorAssistant || t.Author == schema.AuthorAgent
 }
 
 // recapTurns is a session's turns in the order they happened. sessionTurns
@@ -331,9 +327,9 @@ var agentNames = map[schema.Agent]string{
 // Repo, checkout and branch are where the main thread was last recorded: a
 // session that starts in a parent directory and moves into the repo is about
 // the repo, and the git status that matters is the one where it ended.
-// dialogue is the main thread's human and assistant turns in order; notRead
-// counts the rest of the conversation tier, which is system wrappers and
-// subagent traffic.
+// dialogue is the main thread's messages and replies in order; notRead counts
+// the rest of the conversation tier, which is system wrappers and subagent
+// traffic.
 func recapFacts(turns []schema.Turn) (facts render.RecapFacts, dialogue []schema.Turn, notRead, unwrapped int) {
 	first := turns[0]
 	facts.Agent = string(first.Origin)
@@ -360,13 +356,20 @@ func recapFacts(turns []schema.Turn) (facts render.RecapFacts, dialogue []schema
 		case isSubagent(t):
 			facts.SubagentTurns++
 			notRead++
-		case t.Author == schema.AuthorHuman && isContextWrapper(t.Text):
+		case fromUser(t.Author) && isContextWrapper(t.Text):
 			notRead++
-		case t.Author == schema.AuthorHuman:
+		case fromUser(t.Author):
 			if req, ok := ideRequest(t.Text); ok {
 				t.Text, unwrapped = req, unwrapped+1
 			}
-			facts.HumanTurns++
+			if t.Author == schema.AuthorUnknown {
+				facts.UnknownTurns++
+			} else {
+				facts.HumanTurns++
+			}
+			dialogue = append(dialogue, t)
+		case t.Author == schema.AuthorAgent:
+			facts.AgentTurns++
 			dialogue = append(dialogue, t)
 		case t.Author == schema.AuthorAssistant:
 			facts.AssistantTurns++
@@ -375,7 +378,7 @@ func recapFacts(turns []schema.Turn) (facts render.RecapFacts, dialogue []schema
 			notRead++
 		}
 	}
-	facts.Turns = facts.HumanTurns + facts.AssistantTurns
+	facts.Turns = facts.HumanTurns + facts.UnknownTurns + facts.AgentTurns + facts.AssistantTurns
 	facts.Started, facts.LastActivity = first.TS, first.TS
 	if !started.IsZero() {
 		facts.Started, facts.LastActivity = started.UTC().Format(recapStampLayout), last.UTC().Format(recapStampLayout)
@@ -499,23 +502,26 @@ func pickTurns(dialogue []schema.Turn, budget int) (picked []pickedTurn, skipped
 	newest := len(dialogue) - 1
 	edge := map[int]bool{}
 	seen := map[schema.Author]bool{}
-	lastHuman, lastReply := -1, -1
+	lastHuman, lastPeer, lastReply := -1, -1, -1
 	for i := newest; i >= 0; i-- {
 		if a := dialogue[i].Author; !seen[a] {
 			seen[a], edge[i] = true, true
 		}
-		if lastHuman < 0 && dialogue[i].Author == schema.AuthorHuman {
+		if lastHuman < 0 && fromUser(dialogue[i].Author) {
 			lastHuman = i
+		}
+		if lastPeer < 0 && dialogue[i].Author == schema.AuthorAgent {
+			lastPeer = i
 		}
 		if lastReply < 0 && dialogue[i].Author == schema.AuthorAssistant {
 			lastReply = i
 		}
 	}
 	firstHuman := slices.IndexFunc(dialogue, func(t schema.Turn) bool {
-		return t.Author == schema.AuthorHuman && !bareSlashCommand(t.Text)
+		return asks(t.Author) && !bareSlashCommand(t.Text)
 	})
 	if firstHuman < 0 {
-		firstHuman = slices.IndexFunc(dialogue, func(t schema.Turn) bool { return t.Author == schema.AuthorHuman })
+		firstHuman = slices.IndexFunc(dialogue, func(t schema.Turn) bool { return asks(t.Author) })
 	}
 	if firstHuman >= 0 {
 		edge[firstHuman] = true
@@ -529,7 +535,7 @@ func pickTurns(dialogue []schema.Turn, budget int) (picked []pickedTurn, skipped
 	want := func(i int) int { return min(len(dialogue[i].Text), capOf(i)) }
 
 	var required []int
-	for _, i := range []int{firstHuman, lastHuman, lastReply, newest} {
+	for _, i := range []int{firstHuman, lastHuman, lastPeer, lastReply, newest} {
 		if i >= 0 && !slices.Contains(required, i) {
 			required = append(required, i)
 		}
@@ -661,11 +667,14 @@ func recapPrompt(picked []pickedTurn, total, skipped int) string {
 	if skipped > 0 {
 		fmt.Fprintf(&b, "\nNote: the session has %d turns; %d between the first request and the turns below are omitted.\n", total, skipped)
 	}
-	lastUser, lastAgent := 0, 0
+	lastUser, lastPeer, lastAgent := 0, 0, 0
 	for _, p := range picked {
-		if p.turn.Author == schema.AuthorHuman {
+		switch {
+		case fromUser(p.turn.Author):
 			lastUser = p.n
-		} else {
+		case p.turn.Author == schema.AuthorAgent:
+			lastPeer = p.n
+		default:
 			lastAgent = p.n
 		}
 	}
@@ -677,6 +686,12 @@ func recapPrompt(picked []pickedTurn, total, skipped int) string {
 	if lastAgent > 0 {
 		fmt.Fprintf(&b, " The agent's last turn is turn %d.", lastAgent)
 	}
+	if lastPeer > 0 {
+		fmt.Fprintf(&b, " Turns marked \"another agent\" were sent by a different agent, not the user; the newest is turn %d.", lastPeer)
+		if lastUser == 0 {
+			b.WriteString(" Give it as the last request, and say an agent sent it.")
+		}
+	}
 	b.WriteString("\n\n<transcript>\n")
 	prev := 0
 	for _, p := range picked {
@@ -685,8 +700,13 @@ func recapPrompt(picked []pickedTurn, total, skipped int) string {
 		}
 		prev = p.n
 		who := "assistant"
-		if p.turn.Author == schema.AuthorHuman {
+		switch p.turn.Author {
+		case schema.AuthorHuman:
 			who = "user"
+		case schema.AuthorUnknown:
+			who = "user (unknown sender)"
+		case schema.AuthorAgent:
+			who = "another agent"
 		}
 		fmt.Fprintf(&b, "[turn %d of %d · %s · %s]\n%s\n\n", p.n, total, who, render.RecapTime(p.turn.TS), strings.TrimSpace(p.text))
 	}
@@ -905,6 +925,7 @@ func recapCoverage(c *corpus, v render.Recap, pick string) render.Coverage {
 		ArchiveReaches:   c.coverage.ReachesBeforeLive(),
 		Refreshed:        c.refreshed,
 		RefreshedAgo:     c.refreshedAgo,
+		Notes:            c.agentNotes(),
 	}
 	r := v.Read
 	switch r.Delivery {

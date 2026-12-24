@@ -37,8 +37,8 @@ func init() {
 		"recall stats 019b2389 --provider codex")
 }
 
-// found is one transcript a session id prefix names, and the store it is in.
-type found struct {
+// transcript is one session a prefix names, and the store it is in.
+type transcript struct {
 	agent   schema.Agent
 	source  stats.Source
 	session stats.Session
@@ -80,37 +80,60 @@ func sessionStats(args []string, out io.Writer) error {
 	return render.Emit(out, body, g.MaxBytes)
 }
 
-// locateTranscript resolves a prefix against the transcripts of the selected
-// agents, under the rule the other verbs use: an exact id wins, else the prefix
-// has to name one session.
-func locateTranscript(prefix string) (found, error) {
+// locateTranscript resolves a session id prefix, or a RuCode thread id or link,
+// against the transcripts of the selected agents. An agent whose store cannot be
+// read is named and left out, and then nothing found is that failure.
+func locateTranscript(ref string) (hit transcript, err error) {
 	sel, err := archive.Select()
 	if err != nil {
-		return found{}, err
+		return transcript{}, err
 	}
-	var all []found
+	all, failed, err := listTranscripts(sel, ref)
+	if err != nil {
+		return transcript{}, err
+	}
+	for _, f := range failed {
+		fmt.Fprintf(os.Stderr, "recall: %s sessions were NOT searched — %v\n", f.Agent, f.Err)
+	}
+	defer func() {
+		if len(failed) > 0 && isNotFound(err) {
+			err = failed[0].Err
+		}
+	}()
+	if len(all) == 0 {
+		return threadTranscript(sel, ref)
+	}
+	return onlyTranscript(ref, all)
+}
+
+// listTranscripts is every session of the selected agents whose id starts with
+// prefix, and the agents that could not be read while another one could.
+func listTranscripts(sel archive.Selection, prefix string) (all []transcript, failed []archive.Failure, err error) {
 	for _, agent := range sel.Agents {
 		p, _ := archive.ProviderFor(agent)
 		src, ok := p.(stats.Source)
 		if !ok {
-			return found{}, fperr.New(fperr.ArgError, "stats cannot read %s transcripts", agent)
+			return nil, nil, fperr.New(fperr.ArgError, "stats cannot read %s transcripts", agent)
 		}
 		sessions, err := src.Sessions(prefix)
 		if err != nil {
-			return found{}, err
+			failed = append(failed, archive.Failure{Agent: agent, Err: err})
+			continue
 		}
 		for _, s := range sessions {
-			all = append(all, found{agent, src, s})
+			all = append(all, transcript{agent, src, s})
 		}
 	}
-	// openCorpus says why a fallback happened, so it is not said twice.
-	if len(all) == 0 {
-		return found{}, noTranscript(prefix, sel.Agents)
+	if len(failed) > 0 && len(failed) == len(sel.Agents) {
+		return nil, nil, failed[0].Err
 	}
-	if sel.Fallback {
-		fmt.Fprintf(os.Stderr, "recall: %s\n", sel.Reason)
-	}
-	if i := slices.IndexFunc(all, func(f found) bool { return f.session.ID == prefix }); i >= 0 {
+	return all, failed, nil
+}
+
+// onlyTranscript is the one session ref names: an exact id wins, else ref has to
+// name one.
+func onlyTranscript(ref string, all []transcript) (transcript, error) {
+	if i := slices.IndexFunc(all, func(f transcript) bool { return f.session.ID == ref }); i >= 0 {
 		return all[i], nil
 	}
 	if len(all) == 1 {
@@ -121,16 +144,49 @@ func locateTranscript(prefix string) (found, error) {
 		ids[i] = f.session.ID
 	}
 	slices.Sort(ids)
-	return found{}, fperr.New(fperr.ArgError, "%q matches %d sessions: %s", prefix, len(ids), strings.Join(head(ids, 5), " "))
+	return transcript{}, fperr.New(fperr.ArgError, "%q matches %d sessions: %s", ref, len(ids), strings.Join(head(ids, 5), " "))
+}
+
+// threadTranscript reads ref, which no session matched, as a RuCode thread and
+// picks its newest session that still has a transcript.
+func threadTranscript(sel archive.Selection, ref string) (transcript, error) {
+	miss := noTranscript(ref, sel)
+	thread, ok := parseThreadRef(ref)
+	if !ok {
+		return transcript{}, miss
+	}
+	ids, err := threadSessions(ref, thread, miss)
+	if err != nil {
+		return transcript{}, err
+	}
+	all, _, err := listTranscripts(sel, "")
+	if err != nil {
+		return transcript{}, err
+	}
+	for i := len(ids) - 1; i >= 0; i-- {
+		at := slices.IndexFunc(all, func(f transcript) bool { return f.session.ID == ids[i] })
+		if at < 0 {
+			continue
+		}
+		note := fmt.Sprintf("recall: RuCode thread %s: this is its newest session with a transcript", thread)
+		if others := slices.Delete(slices.Clone(ids), i, i+1); len(others) > 0 {
+			note += "; also in the thread: " + strings.Join(others, " ")
+		}
+		fmt.Fprintln(os.Stderr, note)
+		return all[at], nil
+	}
+	return transcript{}, fperr.New(fperr.NotFound,
+		"RuCode thread %s: none of its sessions (%d) has a transcript on this machine", thread, len(ids))
 }
 
 // noTranscript tells a session whose transcript was deleted from one that never
 // existed, which only the archive can. It is read as it stands: an update would
 // be a write made for the sake of an error message.
-func noTranscript(prefix string, agents []schema.Agent) error {
-	c, err := openCorpus(true, scan.Tiers(true, true), nil)
-	if err == nil {
+func noTranscript(prefix string, sel archive.Selection) (err error) {
+	c, openErr := openCorpus(true, scan.Tiers(true, true), nil)
+	if openErr == nil {
 		defer c.close()
+		defer c.finish(&err)
 		archived, err := resolveSession(c.src, prefix)
 		var typed *fperr.Error
 		switch {
@@ -141,10 +197,13 @@ func noTranscript(prefix string, agents []schema.Agent) error {
 			return fperr.New(fperr.SourceVanished, "no transcript is left for %q; in the archive, %s", prefix, typed.Msg)
 		}
 	}
-	names := make([]string, len(agents))
-	for i, a := range agents {
+	names := make([]string, len(sel.Agents))
+	for i, a := range sel.Agents {
 		names[i] = string(a)
 	}
-	return fperr.New(fperr.NotFound, "no %s transcript has a session id starting with %q — --provider all reads every agent's",
-		strings.Join(names, " or "), prefix)
+	msg := fmt.Sprintf("no %s transcript has a session id starting with %q", strings.Join(names, " or "), prefix)
+	if len(sel.Skipped) > 0 {
+		msg += " — --provider all reads every agent's"
+	}
+	return fperr.New(fperr.NotFound, "%s", msg)
 }

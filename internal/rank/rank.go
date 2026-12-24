@@ -172,7 +172,7 @@ func (r *ranker) rank(refs []hit.Ref) {
 		}
 		s.HitCount += n
 		author, tier := r.who.authorOf[h.Voice], r.who.tierOf[h.Voice]
-		if r.who.authors[author] == schema.AuthorAgent {
+		if r.who.subagent[h.Voice] {
 			s.AgentHits += n
 		}
 		r.repo.add(h.Repo, n)
@@ -231,7 +231,11 @@ func (f *folder) matched() []matched {
 func (s *Session) signal(i int) float64 {
 	rep := s.set.Rec(s.matched[i].rep)
 	author, _ := s.set.Voice(rep.Voice)
-	return Signal(int(rep.Terms), author, s.set.Rec(s.matched[i].best).Kind(), int(rep.TextLen))
+	worth := Signal(int(rep.Terms), author, s.set.Rec(s.matched[i].best).Kind(), int(rep.TextLen))
+	if rep.SearchOnly() {
+		worth *= searchWeight
+	}
+	return worth
 }
 
 func (s *Session) at(i int) Matched {

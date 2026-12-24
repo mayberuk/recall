@@ -55,9 +55,6 @@ func doctor(args []string, out, errOut io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if sel.Fallback {
-		fmt.Fprintf(errOut, "recall: %s\n", sel.Reason)
-	}
 	if len(sel.Agents) == 0 {
 		return fperr.New(fperr.CorpusUnreadable, "no agent has a session store to read (%s)", sel.Reason)
 	}
@@ -73,7 +70,7 @@ func doctor(args []string, out, errOut io.Writer) error {
 	label := len(sel.Agents) > 1
 
 	var totalProblems int
-	var anyFailed bool
+	var anyFailed, announced bool
 	for _, agent := range sel.Agents {
 		provider, err := freshProviderFor(agent)
 		if err != nil {
@@ -86,6 +83,10 @@ func doctor(args []string, out, errOut io.Writer) error {
 		})
 		if err != nil {
 			return err
+		}
+		if !announced && store.Stale() {
+			announced = true
+			fmt.Fprintln(errOut, rereadNotice)
 		}
 		view, err := doctorReport(store, provider)
 		if err != nil {

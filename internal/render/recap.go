@@ -32,6 +32,8 @@ type RecapFacts struct {
 	// counted apart, so the figure does not move with how much work was delegated.
 	Turns          int `json:"turns"`
 	HumanTurns     int `json:"human_turns"`
+	UnknownTurns   int `json:"unknown_turns,omitempty"`
+	AgentTurns     int `json:"agent_turns,omitempty"`
 	AssistantTurns int `json:"assistant_turns"`
 	SubagentTurns  int `json:"subagent_turns,omitempty"`
 
@@ -39,6 +41,17 @@ type RecapFacts struct {
 	// view was built; GitNote says why it is empty when it could not be.
 	GitStatus string `json:"git_status,omitempty"`
 	GitNote   string `json:"git_note,omitempty"`
+}
+
+func (f RecapFacts) turnTally() string {
+	others := ""
+	if f.UnknownTurns > 0 {
+		others = fmt.Sprintf(", %d unknown sender", f.UnknownTurns)
+	}
+	if f.AgentTurns > 0 {
+		others += fmt.Sprintf(", %d from other agents", f.AgentTurns)
+	}
+	return fmt.Sprintf("%d (%d you%s, %d assistant)", f.Turns, f.HumanTurns, others, f.AssistantTurns)
 }
 
 // The values of RecapRead.Delivery.
@@ -61,9 +74,9 @@ type RecapRead struct {
 	// Shortened is how many sent turns were cut to a per-turn cap.
 	Shortened int `json:"turns_shortened,omitempty"`
 
-	// NotRead is the conversation turns that are neither the user's nor the
-	// main agent's: system wrappers, subagent traffic and the context a harness
-	// recorded as the user's.
+	// NotRead is the conversation turns that are neither a message to the main
+	// agent nor its reply: system wrappers, subagent traffic and the context a
+	// harness recorded as the user's.
 	NotRead int `json:"turns_not_read,omitempty"`
 
 	// Unwrapped is how many user turns lost an IDE header around the request.
@@ -172,7 +185,7 @@ func (r Recap) Text() []byte {
 	writeFact(&b, r.pal, "branch", branch)
 	writeFact(&b, r.pal, "started", RecapTime(f.Started))
 	writeFact(&b, r.pal, "last activity", RecapTime(f.LastActivity))
-	writeFact(&b, r.pal, "turns", fmt.Sprintf("%d (%d you, %d assistant)", f.Turns, f.HumanTurns, f.AssistantTurns))
+	writeFact(&b, r.pal, "turns", f.turnTally())
 	if f.GitStatus != "" {
 		writeFact(&b, r.pal, "git status", "now, in the checkout")
 		lines := strings.Split(strings.TrimRight(f.GitStatus, "\n"), "\n")

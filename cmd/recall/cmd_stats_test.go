@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -31,7 +32,7 @@ func statsStores(t *testing.T, agent schema.Agent) (claude, codex string) {
 	t.Setenv("CLAUDE_PROJECTS_DIR", claude)
 	t.Setenv("CODEX_HOME", codex)
 	t.Setenv("RECALL_HOME", t.TempDir())
-	t.Cleanup(func() { _ = archive.SetSelection(string(schema.AgentClaudeCode)) })
+	t.Cleanup(func() { _ = archive.SetSelection("auto") })
 	if err := archive.SetSelection(string(agent)); err != nil {
 		t.Fatal(err)
 	}
@@ -366,19 +367,27 @@ func TestStatsCountsACodexSessionFromItsFinalTotalAndItsMarkedFailures(t *testin
 	want(t, m, "largest_outputs.0.tool", `"wait"`)
 	want(t, m, "largest_outputs.0.chars", `10`)
 	want(t, m, "largest_outputs.1.tool", `"exec"`)
-	want(t, m, "largest_outputs.1.chars", `6`)
-	// recall archives no turn for a custom tool's output, so none is offered.
-	want(t, m, "largest_outputs.1.turn", `null`)
+	// The turn recall archives holds the two blocks a blank line apart.
+	want(t, m, "largest_outputs.1.chars", `8`)
 
 	want(t, m, "subagents.count", `2`)
 	want(t, m, "subagents.tokens", `{"cache_read":40,"cache_write":null,"input":67,"output":11}`)
+
+	exec, _ := m["largest_outputs"].([]any)[1].(map[string]any)["turn"].(string)
+	var opened bytes.Buffer
+	if err := show([]string{statsCodex, "--results", "--turn", exec, "--around", "0"}, &opened); err != nil {
+		t.Fatalf("show --turn %q: %v", exec, err)
+	}
+	if !strings.Contains(opened.String(), "abcd") || strings.Contains(opened.String(), "0123456789") {
+		t.Errorf("show did not open the exec output stats named:\n%s", opened.String())
+	}
 
 	got := statsText(t, statsCodex, "--provider", "codex")
 	for _, line := range []string{
 		"tool calls: 2 · failures not recorded",
 		"run by those calls: 3 · 2 failed · command 2 (1 failed) · mcp s.t 1 (1 failed)",
 		"largest tool outputs (recall show " + statsCodex + " --results --turn <turn> --provider codex):",
-		"  exec · 6 chars · 2026-12-02T09:00:04Z · not in recall's archive (call call_1)",
+		"  exec · 8 chars · 2026-12-02T09:00:04Z · turn " + exec,
 	} {
 		if !strings.Contains(got, line+"\n") {
 			t.Errorf("missing line %q in:\n%s", line, got)
@@ -504,5 +513,88 @@ func TestStatsRefusesATranscriptWithNoReadableRecord(t *testing.T) {
 	wantCode(t, sessionStats([]string{statsClaude}, &out), fperr.CorpusUnreadable)
 	if out.Len() != 0 {
 		t.Errorf("an unreadable transcript still printed %q", out.String())
+	}
+}
+
+// bothAgents writes one session of each and selects none, so that a child
+// process reads both.
+func bothAgents(t *testing.T) (codex string) {
+	t.Helper()
+	claude, codex := t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_PROJECTS_DIR", claude)
+	t.Setenv("CODEX_HOME", codex)
+	t.Setenv("RECALL_HOME", t.TempDir())
+	claudeSession(t, claude)
+	codexSession(t, codex)
+	return codex
+}
+
+func TestStatsFindsEitherAgentsSessionWithNoProvider(t *testing.T) {
+	bothAgents(t)
+	for id, agent := range map[string]string{statsClaude: "claude-code", statsCodex: "codex"} {
+		got := freshRecall(t, "stats", id, "--json")
+		if got.code != 0 || !strings.Contains(got.stdout, `"agent":"`+agent+`"`) {
+			t.Errorf("stats %s: exit %d, want the %s session:\n%s%s", id, got.code, agent, got.stdout, got.stderr)
+		}
+	}
+	narrowed := freshRecall(t, "stats", statsCodex, "--provider", "claude-code")
+	if !strings.Contains(narrowed.stderr, "ERROR_CODE=not_found") || !strings.Contains(narrowed.stderr, "--provider all") {
+		t.Errorf("narrowed to Claude Code: exit %d, want not_found and how to widen:\n%s", narrowed.code, narrowed.stderr)
+	}
+}
+
+func TestStatsGoesOnWithoutAnAgentItCannotRead(t *testing.T) {
+	codex := bothAgents(t)
+	missing := func() freshRun { return freshRecall(t, "stats", "cccc") }
+	if got := missing(); !strings.Contains(got.stderr, "ERROR_CODE=not_found") {
+		t.Fatalf("with every agent read: exit %d, want not_found:\n%s", got.code, got.stderr)
+	}
+
+	lockOut(t, filepath.Dir(rollout(codex, statsCodex)), 0)
+	got := freshRecall(t, "stats", statsClaude)
+	if got.code != 0 || !strings.Contains(got.stdout, statsClaude) ||
+		!strings.Contains(got.stderr, "codex sessions were NOT searched") {
+		t.Errorf("exit %d, want the Claude Code session and a note naming Codex:\n%s%s", got.code, got.stdout, got.stderr)
+	}
+	for name, run := range map[string]freshRun{
+		"an id nothing matches": missing(),
+		"the unread session":    freshRecall(t, "stats", statsCodex),
+		"the agent named":       freshRecall(t, "stats", statsClaude, "--provider", "codex"),
+	} {
+		if run.code != 3 || !strings.Contains(run.stderr, "ERROR_CODE=corpus_unreadable") {
+			t.Errorf("%s: exit %d, want 3 and corpus_unreadable:\n%s", name, run.code, run.stderr)
+		}
+	}
+}
+
+func TestStatsReadsTheNewestSessionOfARuCodeThreadThatHasATranscript(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake t3 is a sh script")
+	}
+	claude, codex := statsStores(t, "auto")
+	claudeSession(t, claude)
+	codexSession(t, codex)
+	const gone = "99999999-9999-4999-8999-999999999999"
+
+	// A thread lists its sessions oldest first.
+	for name, tc := range map[string]struct {
+		ids  []string
+		want string
+	}{
+		"the last listed":              {[]string{statsClaude, statsCodex}, statsCodex},
+		"the last listed, reversed":    {[]string{statsCodex, statsClaude}, statsClaude},
+		"the newest is gone from here": {[]string{statsCodex, statsClaude, gone}, statsClaude},
+	} {
+		fakeT3(t, threadJSON(tc.ids...), 0)
+		if got := statsJSON(t, threadID)["session"]; got != tc.want {
+			t.Errorf("%s: session %v, want %s", name, got, tc.want)
+		}
+	}
+
+	fakeT3(t, threadJSON(gone), 0)
+	var out bytes.Buffer
+	wantCode(t, sessionStats([]string{threadID}, &out), fperr.NotFound, "none of its sessions (1)")
+	if out.Len() != 0 {
+		t.Errorf("a thread with no transcript printed %q", out.String())
 	}
 }

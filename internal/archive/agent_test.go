@@ -2,7 +2,9 @@ package archive
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -55,8 +57,14 @@ func resetSelection(t *testing.T) {
 	explicitSpec, haveExplicit = "", false
 	t.Cleanup(func() { explicitSpec, haveExplicit = origSpec, origHave })
 
-	for _, name := range []string{envRecallAgent, envCodexThreadID, envCodexSessionID, envGeminiCLI, envCursorAgent, envClaudeCode} {
-		t.Setenv(name, "")
+	t.Setenv(envRecallAgent, "")
+	t.Setenv("RECALL_HOME", t.TempDir())
+}
+
+func wantAgents(t *testing.T, sel Selection, want ...schema.Agent) {
+	t.Helper()
+	if !slices.Equal(sel.Agents, want) {
+		t.Errorf("Agents = %v, want %v", sel.Agents, want)
 	}
 }
 
@@ -107,166 +115,97 @@ func TestSelectRejectsUnknownExplicitAgentWithEmptyRegistry(t *testing.T) {
 	}
 }
 
-func TestSelectFallsBackWhenDetectedProviderRootMissing(t *testing.T) {
-	resetSelection(t)
-	missing := filepath.Join(t.TempDir(), "does-not-exist")
-	withProviders(t, fakeProvider{agent: schema.AgentCodex, root: missing})
-	t.Setenv(envCodexThreadID, "thread-123")
-
-	sel, err := Select()
-	if err != nil {
-		t.Fatalf("Select: %v", err)
-	}
-	if len(sel.Agents) != 1 || sel.Agents[0] != schema.AgentClaudeCode {
-		t.Errorf("Agents = %v, want [claude-code]", sel.Agents)
-	}
-	if sel.Detected != schema.AgentCodex {
-		t.Errorf("Detected = %q, want %q", sel.Detected, schema.AgentCodex)
-	}
-	if !sel.Fallback {
-		t.Error("Fallback = false, want true")
-	}
-	if !strings.Contains(sel.Reason, "codex") || !strings.Contains(sel.Reason, "does not exist") {
-		t.Errorf("Reason = %q, want it to name codex and state that its root does not exist", sel.Reason)
-	}
-}
-
-func TestSelectFallsBackWhenDetectedProviderRootErrors(t *testing.T) {
-	resetSelection(t)
-	withProviders(t, fakeProvider{
-		agent:   schema.AgentCodex,
-		root:    t.TempDir(), // exists, so only the error (not dirExists) can explain the fallback
-		rootErr: errors.New("stat: permission denied"),
-	})
-	t.Setenv(envCodexThreadID, "thread-123")
-
-	sel, err := Select()
-	if err != nil {
-		t.Fatalf("Select: %v", err)
-	}
-	if len(sel.Agents) != 1 || sel.Agents[0] != schema.AgentClaudeCode {
-		t.Errorf("Agents = %v, want [claude-code]", sel.Agents)
-	}
-	if !sel.Fallback {
-		t.Error("Fallback = false, want true: Root() returned an error")
-	}
-	if sel.Reason == "" {
-		t.Error("Reason is empty, want an explanation of the fallback")
-	}
-}
-
-func TestSelectFallsBackWhenDetectedAgentHasNoProvider(t *testing.T) {
-	resetSelection(t)
-	withProviders(t)
-	t.Setenv(envGeminiCLI, "1")
-
-	sel, err := Select()
-	if err != nil {
-		t.Fatalf("Select: %v", err)
-	}
-	if len(sel.Agents) != 1 || sel.Agents[0] != schema.AgentClaudeCode {
-		t.Errorf("Agents = %v, want [claude-code]", sel.Agents)
-	}
-	if sel.Detected != schema.AgentGemini {
-		t.Errorf("Detected = %q, want %q", sel.Detected, schema.AgentGemini)
-	}
-	if !sel.Fallback {
-		t.Error("Fallback = false, want true")
-	}
-	if !strings.Contains(sel.Reason, "gemini") || !strings.Contains(sel.Reason, "no provider is registered") {
-		t.Errorf("Reason = %q, want it to name gemini and state that no provider is registered", sel.Reason)
-	}
-}
-
-func TestSelectDetectsCodexWhenRootExists(t *testing.T) {
-	resetSelection(t)
-	withProviders(t, fakeProvider{agent: schema.AgentCodex, root: t.TempDir()})
-	t.Setenv(envCodexThreadID, "thread-123")
-
-	sel, err := Select()
-	if err != nil {
-		t.Fatalf("Select: %v", err)
-	}
-	if len(sel.Agents) != 1 || sel.Agents[0] != schema.AgentCodex {
-		t.Errorf("Agents = %v, want [codex]", sel.Agents)
-	}
-	if sel.Detected != schema.AgentCodex {
-		t.Errorf("Detected = %q, want %q", sel.Detected, schema.AgentCodex)
-	}
-	if sel.Fallback {
-		t.Error("Fallback = true, want false: codex's root exists and a provider is registered")
-	}
-}
-
-func TestSelectDetectsCodexFromSessionIDAlone(t *testing.T) {
-	resetSelection(t)
-	withProviders(t, fakeProvider{agent: schema.AgentCodex, root: t.TempDir()})
-	t.Setenv(envCodexSessionID, "session-123")
-
-	sel, err := Select()
-	if err != nil {
-		t.Fatalf("Select: %v", err)
-	}
-	if sel.Detected != schema.AgentCodex {
-		t.Errorf("Detected = %q, want %q", sel.Detected, schema.AgentCodex)
-	}
-	if sel.Fallback {
-		t.Error("Fallback = true, want false: codex's root exists")
-	}
-}
-
-func TestSelectDetectsClaudeCodeOnly(t *testing.T) {
-	resetSelection(t)
-	withProviders(t)
-	t.Setenv(envClaudeCode, "1")
-
-	sel, err := Select()
-	if err != nil {
-		t.Fatalf("Select: %v", err)
-	}
-	if len(sel.Agents) != 1 || sel.Agents[0] != schema.AgentClaudeCode {
-		t.Errorf("Agents = %v, want [claude-code]", sel.Agents)
-	}
-	if sel.Detected != schema.AgentClaudeCode {
-		t.Errorf("Detected = %q, want %q", sel.Detected, schema.AgentClaudeCode)
-	}
-	if sel.Fallback {
-		t.Error("Fallback = true, want false: claude-code is the default, not a fallback")
-	}
-}
-
-func TestSelectDefaultsToClaudeCodeWithNothingDetected(t *testing.T) {
-	resetSelection(t)
-	withProviders(t)
-
-	sel, err := Select()
-	if err != nil {
-		t.Fatalf("Select: %v", err)
-	}
-	if len(sel.Agents) != 1 || sel.Agents[0] != schema.AgentClaudeCode {
-		t.Errorf("Agents = %v, want [claude-code]", sel.Agents)
-	}
-	if sel.Detected != "" {
-		t.Errorf("Detected = %q, want empty: nothing was detected", sel.Detected)
-	}
-}
-
-func TestSelectProbeOrderPrefersCodexOverCursor(t *testing.T) {
-	resetSelection(t)
-	root := t.TempDir()
+// bothPresent is a machine with Claude Code and Codex sessions on it.
+func bothPresent(t *testing.T) {
+	t.Helper()
 	withProviders(t,
-		fakeProvider{agent: schema.AgentCodex, root: root},
-		fakeProvider{agent: schema.AgentCursor, root: root},
+		fakeProvider{agent: schema.AgentClaudeCode, root: t.TempDir()},
+		fakeProvider{agent: schema.AgentCodex, root: t.TempDir()},
 	)
-	t.Setenv(envCodexThreadID, "thread-123")
-	t.Setenv(envCursorAgent, "1")
+}
 
+func TestSelectSearchesEveryAgentWithSessionsByDefault(t *testing.T) {
+	for _, env := range [][2]string{
+		{}, {envRecallAgent, "auto"}, {envRecallAgent, "all"},
+		// Which agent is asking does not narrow the search.
+		{"CODEX_THREAD_ID", "thread-1"}, {"CLAUDECODE", "1"},
+	} {
+		resetSelection(t)
+		bothPresent(t)
+		if env[0] != "" {
+			t.Setenv(env[0], env[1])
+		}
+		sel, err := Select()
+		if err != nil {
+			t.Fatalf("Select with %v: %v", env, err)
+		}
+		wantAgents(t, sel, schema.AgentClaudeCode, schema.AgentCodex)
+		if len(sel.Skipped) != 0 {
+			t.Errorf("Skipped = %v with %v, want none: nothing narrowed", sel.Skipped, env)
+		}
+	}
+}
+
+func TestSelectLeavesOutAnAgentWithNeitherSessionsNorArchive(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	for name, codex := range map[string]fakeProvider{
+		"no session folder": {agent: schema.AgentCodex, root: missing},
+		"root errors":       {agent: schema.AgentCodex, root: t.TempDir(), rootErr: errors.New("no home")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resetSelection(t)
+			withProviders(t, fakeProvider{agent: schema.AgentClaudeCode, root: t.TempDir()}, codex)
+			sel, err := Select()
+			if err != nil {
+				t.Fatalf("Select: %v", err)
+			}
+			wantAgents(t, sel, schema.AgentClaudeCode)
+		})
+	}
+}
+
+// An archive is the only copy once its transcripts are gone.
+func TestSelectKeepsAnAgentWhoseSessionsAreGoneButArchived(t *testing.T) {
+	resetSelection(t)
+	withProviders(t,
+		fakeProvider{agent: schema.AgentClaudeCode, root: filepath.Join(t.TempDir(), "gone")},
+		fakeProvider{agent: schema.AgentCodex, root: t.TempDir()},
+	)
+	base, err := Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, metaName), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	sel, err := Select()
 	if err != nil {
 		t.Fatalf("Select: %v", err)
 	}
-	if sel.Detected != schema.AgentCodex {
-		t.Errorf("Detected = %q, want %q: codex is probed before cursor", sel.Detected, schema.AgentCodex)
+	wantAgents(t, sel, schema.AgentClaudeCode, schema.AgentCodex)
+}
+
+func TestSelectDefaultsToClaudeCodeWithNothingOnDisk(t *testing.T) {
+	resetSelection(t)
+	withProviders(t)
+	sel, err := Select()
+	if err != nil {
+		t.Fatalf("Select: %v", err)
+	}
+	wantAgents(t, sel, schema.AgentClaudeCode)
+}
+
+func TestSelectNamesWhatANarrowingLeftOut(t *testing.T) {
+	resetSelection(t)
+	bothPresent(t)
+	t.Setenv(envRecallAgent, "codex")
+	sel, err := Select()
+	if err != nil {
+		t.Fatalf("Select: %v", err)
+	}
+	wantAgents(t, sel, schema.AgentCodex)
+	if want := []schema.Agent{schema.AgentClaudeCode}; !slices.Equal(sel.Skipped, want) {
+		t.Errorf("Skipped = %v, want %v", sel.Skipped, want)
 	}
 }
 
@@ -282,8 +221,8 @@ func TestSelectExplicitAgentWithRegisteredProvider(t *testing.T) {
 	if len(sel.Agents) != 1 || sel.Agents[0] != schema.AgentCodex {
 		t.Errorf("Agents = %v, want [codex]", sel.Agents)
 	}
-	if sel.Fallback {
-		t.Error("Fallback = true, want false for an explicit request that was honored")
+	if len(sel.Skipped) != 0 {
+		t.Errorf("Skipped = %v, want none: no other agent has sessions here", sel.Skipped)
 	}
 }
 
@@ -324,20 +263,6 @@ func TestSelectExplicitSpecTakesPriorityOverEnv(t *testing.T) {
 	}
 	if len(sel.Agents) != 1 || sel.Agents[0] != schema.AgentClaudeCode {
 		t.Errorf("Agents = %v, want [claude-code]: SetSelection must win over RECALL_AGENT", sel.Agents)
-	}
-}
-
-func TestSelectAutoSpecBehavesAsUnset(t *testing.T) {
-	resetSelection(t)
-	withProviders(t)
-	t.Setenv(envRecallAgent, "auto")
-
-	sel, err := Select()
-	if err != nil {
-		t.Fatalf("Select: %v", err)
-	}
-	if len(sel.Agents) != 1 || sel.Agents[0] != schema.AgentClaudeCode {
-		t.Errorf("Agents = %v, want [claude-code]: auto falls through to detection", sel.Agents)
 	}
 }
 

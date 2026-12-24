@@ -33,6 +33,7 @@ type Hit struct {
 // printed, and the difference is declared in the coverage line.
 type Session struct {
 	ID         string  `json:"id"`
+	Provider   string  `json:"provider,omitempty"`
 	Repo       string  `json:"repo"`
 	Branch     string  `json:"branch,omitempty"`
 	Hits       int     `json:"hits"`
@@ -141,7 +142,7 @@ func (f Find) JSONL() ([]byte, error) {
 	for _, s := range f.Sessions {
 		for _, h := range s.Shown {
 			line, err := JSON(matchLine{
-				Type: "match", Session: s.ID, Repo: s.Repo, Branch: s.Branch,
+				Type: "match", Session: s.ID, Provider: s.Provider, Repo: s.Repo, Branch: s.Branch,
 				Query: f.Query, Hit: h,
 			})
 			if err != nil {
@@ -159,11 +160,12 @@ func (f Find) JSONL() ([]byte, error) {
 }
 
 type matchLine struct {
-	Type    string `json:"type"`
-	Session string `json:"session"`
-	Repo    string `json:"repo,omitempty"`
-	Branch  string `json:"branch,omitempty"`
-	Query   string `json:"query"`
+	Type     string `json:"type"`
+	Session  string `json:"session"`
+	Provider string `json:"provider,omitempty"`
+	Repo     string `json:"repo,omitempty"`
+	Branch   string `json:"branch,omitempty"`
+	Query    string `json:"query"`
 	Hit
 }
 
@@ -203,7 +205,7 @@ func writeElsewhere(b *strings.Builder, query string, elsewhere []Elsewhere, p s
 			e.Repo, e.Hits, plural(e.Hits, "hit", "hits"), e.Sessions, plural(e.Sessions, "session", "sessions"))
 	}
 	// a line the reader is meant to retype, so it carries the handle attribute
-	fmt.Fprintf(b, "run: %s\n", p.Handle("recall find "+shellArg(query)+" --all"))
+	fmt.Fprintf(b, "run: %s\n", p.Handle("recall find "+ShellArg(query)+" --all"))
 }
 
 func writeTerms(b *strings.Builder, terms []Term, p style.Palette) {
@@ -236,7 +238,7 @@ func (s Session) write(b *strings.Builder) { s.writeAs(b, false, style.Palette{}
 
 func (s Session) writeAs(b *strings.Builder, brief bool, p style.Palette) {
 	fmt.Fprintf(b, "%s  %s\n", p.Handle(s.ID), strings.Join(nonEmpty(
-		dateRange(s.First, s.Last), s.Repo, s.Branch, s.tally(), agentNote(s.AgentHits),
+		s.Provider, dateRange(s.First, s.Last), s.Repo, s.Branch, s.tally(), agentNote(s.AgentHits),
 	), "  "))
 	if brief {
 		return
@@ -281,7 +283,7 @@ func agentNote(n int) string {
 }
 
 func (h Hit) write(b *strings.Builder, p style.Palette) {
-	tag := string(h.Author)
+	tag := h.Author.Label()
 	if h.Tier != schema.TierConversation {
 		tag = string(h.Tier)
 	}
@@ -358,10 +360,17 @@ func nonEmpty(vals ...string) []string {
 
 func quote(s string) string { return `"` + s + `"` }
 
-// shellArg quotes a query for the copy-pasteable next command, so a suggestion
-// containing spaces is one argument when it is pasted back.
-func shellArg(s string) string {
-	if s != "" && !strings.ContainsAny(s, " \t'\"\\$`") {
+// ShellArg quotes s so that a suggested command pasted into a shell passes it
+// as one argument. It lists what is safe bare, because a list of what is not
+// safe is easy to leave short.
+func ShellArg(s string) string {
+	bare := s != ""
+	for i := 0; bare && i < len(s); i++ {
+		c := s[i]
+		bare = c >= 0x80 || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+			strings.IndexByte("-_./:,@%+", c) >= 0
+	}
+	if bare {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"

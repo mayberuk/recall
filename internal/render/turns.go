@@ -12,15 +12,16 @@ import (
 // Passage is one matched turn, quoted rather than summarised, stamped with
 // where it came from so a caller can cite it and jump back to it.
 type Passage struct {
-	Session string        `json:"session"`
-	UUID    string        `json:"uuid"`
-	Cite    string        `json:"cite"`
-	TS      string        `json:"ts"`
-	Repo    string        `json:"repo,omitempty"`
-	Branch  string        `json:"branch,omitempty"`
-	Tier    schema.Tier   `json:"tier"`
-	Author  schema.Author `json:"author"`
-	Agent   string        `json:"agent,omitempty"`
+	Session  string        `json:"session"`
+	Provider string        `json:"provider,omitempty"`
+	UUID     string        `json:"uuid"`
+	Cite     string        `json:"cite"`
+	TS       string        `json:"ts"`
+	Repo     string        `json:"repo,omitempty"`
+	Branch   string        `json:"branch,omitempty"`
+	Tier     schema.Tier   `json:"tier"`
+	Author   schema.Author `json:"author"`
+	Agent    string        `json:"agent,omitempty"`
 
 	Occurrences int    `json:"occurrences"`
 	Terms       int    `json:"terms"`
@@ -45,6 +46,10 @@ type Turns struct {
 	Elsewhere []Elsewhere `json:"elsewhere,omitempty"`
 	Terms     []Term      `json:"terms,omitempty"`
 	Coverage  Coverage    `json:"coverage"`
+	// Listing marks turns listed in time order, with no query; Skip is how many
+	// came before this page.
+	Listing bool `json:"listing,omitempty"`
+	Skip    int  `json:"skip,omitempty"`
 	// pal is unexported so encoding/json cannot reach it: colour is
 	// structurally unable to arrive in --json or --format jsonl.
 	pal style.Palette
@@ -56,6 +61,9 @@ func (t Turns) WithPalette(p style.Palette) Turns { t.pal = p; return t }
 
 // Text is the human form: a header per passage, then its words.
 func (t Turns) Text() []byte {
+	if t.Listing {
+		return t.listingText()
+	}
 	var b strings.Builder
 	if len(t.Passages) == 0 {
 		where := "on this machine"
@@ -78,13 +86,37 @@ func (t Turns) Text() []byte {
 	return []byte(b.String())
 }
 
+func (t Turns) listingText() []byte {
+	var b strings.Builder
+	switch {
+	case len(t.Passages) > 0:
+		fmt.Fprintf(&b, "turns %d–%d of %d, oldest first\n", t.Skip+1, t.Skip+len(t.Passages), t.Matched)
+		for _, p := range t.Passages {
+			p.write(&b, t.pal)
+		}
+	case t.Matched > 0:
+		fmt.Fprintf(&b, "no turns past --skip %d; %d match\n", t.Skip, t.Matched)
+	default:
+		where := "on this machine"
+		if !t.Scope.All && t.Scope.Repo != "" {
+			where = "in " + t.Scope.Repo
+		}
+		fmt.Fprintf(&b, "no turns to list %s\n", where)
+		for _, e := range t.Elsewhere {
+			fmt.Fprintf(&b, "  %s has %d in %d %s — add --all\n", e.Repo, e.Hits, e.Sessions, plural(e.Sessions, "session", "sessions"))
+		}
+	}
+	writeLines(&b, t.Coverage.Lines(), t.pal)
+	return []byte(b.String())
+}
+
 // Brief drops the passages' words and keeps their citations, which is the
 // cheapest form that still lets a caller pick one to fetch in full.
 func (t Turns) Brief() []byte {
 	var b strings.Builder
 	for _, p := range t.Passages {
 		fmt.Fprintf(&b, "%s  %s\n", t.pal.Handle(p.Cite), strings.Join(nonEmpty(
-			Day(parseStamp(p.TS)), p.Repo, p.Branch, p.who()), "  "))
+			p.Provider, Day(parseStamp(p.TS)), p.Repo, p.Branch, p.who()), "  "))
 	}
 	writeLines(&b, t.Coverage.Lines(), t.pal)
 	return []byte(b.String())
@@ -134,7 +166,7 @@ func (t Turns) sessions() int {
 
 func (p Passage) write(b *strings.Builder, pal style.Palette) {
 	fmt.Fprintf(b, "\n%s  %s\n", pal.Handle(p.Cite), strings.Join(nonEmpty(
-		Day(parseStamp(p.TS)), p.Repo, p.Branch, p.who(), pal.Quiet(p.repeat())), "  "))
+		p.Provider, Day(parseStamp(p.TS)), p.Repo, p.Branch, p.who(), pal.Quiet(p.repeat())), "  "))
 	for _, line := range strings.Split(p.Text, "\n") {
 		b.WriteString("    ")
 		b.WriteString(line)
@@ -152,7 +184,7 @@ func (p Passage) write(b *strings.Builder, pal style.Palette) {
 }
 
 func (p Passage) who() string {
-	who := string(p.Author)
+	who := p.Author.Label()
 	if p.Agent != "" {
 		who += "/" + p.Agent
 	}

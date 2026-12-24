@@ -32,3 +32,17 @@ func TestACloneBorrowsNothing(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyAnUnknownAuthorIsSpelledOut(t *testing.T) {
+	for author, want := range map[Author]string{
+		AuthorUnknown:   "unknown sender",
+		AuthorHuman:     "human",
+		AuthorAssistant: "assistant",
+		AuthorAgent:     "agent",
+		AuthorSystem:    "system",
+	} {
+		if got := author.Label(); got != want {
+			t.Errorf("%s is shown as %q, want %q", author, got, want)
+		}
+	}
+}

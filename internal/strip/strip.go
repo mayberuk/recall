@@ -112,6 +112,10 @@ func (s *Stripper) strip(rec jsonl.Record, recent *recentBlocks) (turns, whole [
 	h := rec.Header()
 	s.observe(h.Type)
 
+	if h.Type == attachmentRecord {
+		return queuedMessage(rec, h), nil
+	}
+
 	role := role(rec, h)
 	if role == "" {
 		return nil, nil
@@ -146,7 +150,7 @@ func (s *Stripper) strip(rec jsonl.Record, recent *recentBlocks) (turns, whole [
 
 // command is the typed command the record's words are, if they are one.
 func (p *parts) command(role string, h jsonl.Header) (string, bool) {
-	if author(role, h) != schema.AuthorSystem {
+	if a := author(role, h); a != schema.AuthorSystem && a != schema.AuthorUnknown {
 		return "", false
 	}
 	return commandLine(strings.Join(p.conv, "\n\n"))
@@ -158,9 +162,15 @@ func (p *parts) turns(role string, h jsonl.Header) (turns []schema.Turn, command
 	author := author(role, h)
 	conv, command := p.command(role, h)
 	if command {
-		author = schema.AuthorHuman
+		if author != schema.AuthorUnknown {
+			author = schema.AuthorHuman
+		}
 	} else {
 		conv = strings.Join(p.conv, "\n\n")
+	}
+	// Only a RuCode record is left unknown by the rules above.
+	if author == schema.AuthorUnknown {
+		author = rucodeSender(conv)
 	}
 
 	tiered := [...]struct {
@@ -186,7 +196,7 @@ func (p *parts) turns(role string, h jsonl.Header) (turns []schema.Turn, command
 		UUID:    h.UUID,
 		TS:      h.Timestamp,
 		Author:  author,
-		Agent:   h.AgentID,
+		Agent:   agentName(h),
 		Branch:  h.GitBranch,
 		CWD:     workingDir(h),
 	}
@@ -252,6 +262,15 @@ func role(rec jsonl.Record, h jsonl.Header) string {
 	return ""
 }
 
+// agentName is the subagent a record belongs to. Every sidechain record gets one,
+// because a name is what tells a subagent from an agent writing to this session.
+func agentName(h jsonl.Header) string {
+	if h.IsSidechain && h.AgentID == "" {
+		return "unnamed"
+	}
+	return h.AgentID
+}
+
 // author attributes a turn. The order is load-bearing: a sidechain record is an
 // agent's whatever else it carries, and typed is the settled human rule — content
 // shape is refuted for this job, so no rule here reads the message text.
@@ -263,7 +282,73 @@ func author(role string, h jsonl.Header) schema.Author {
 		return schema.AuthorAssistant
 	case h.PromptSource == "typed":
 		return schema.AuthorHuman
+	// RuCode sends what the operator types and what other agents send it the
+	// same way. A headless run is "sdk-cli" and stays system.
+	case h.Entrypoint == rucodeEntrypoint && h.PromptSource == "sdk" && !h.IsMeta:
+		return schema.AuthorUnknown
 	default:
 		return schema.AuthorSystem
 	}
+}
+
+const attachmentRecord = "attachment"
+
+// queuedMessage is a message sent while the agent was working, which Claude Code
+// writes as an attachment and never again as a user record. Its other command
+// modes are the harness's own notices.
+func queuedMessage(rec jsonl.Record, h jsonl.Header) []schema.Turn {
+	if rec.Get("attachment.type").String() != "queued_command" || rec.Get("attachment.commandMode").String() != "prompt" {
+		return nil
+	}
+	text := queuedText(rec)
+	if text == "" {
+		return nil
+	}
+	return []schema.Turn{{
+		Session: h.SessionID,
+		UUID:    h.UUID,
+		TS:      h.Timestamp,
+		Tier:    schema.TierConversation,
+		Author:  queuedAuthor(rec, h, text),
+		Agent:   agentName(h),
+		Branch:  h.GitBranch,
+		CWD:     workingDir(h),
+		Text:    text,
+	}}
+}
+
+// queuedText is attachment.prompt, a string or an array of content blocks.
+func queuedText(rec jsonl.Record) string {
+	prompt := rec.Get("attachment.prompt")
+	if !prompt.IsArray() {
+		return prompt.String()
+	}
+	var texts []string
+	for _, b := range prompt.Array() {
+		if t := b.Get("text").String(); b.Get("type").String() == "text" && t != "" {
+			texts = append(texts, t)
+		}
+	}
+	return strings.Join(texts, "\n\n")
+}
+
+// queuedAuthor is who an ordinary message from the same entrypoint would be. An
+// attachment carries no promptSource, so the entrypoint is all there is.
+func queuedAuthor(rec jsonl.Record, h jsonl.Header, text string) schema.Author {
+	origin := rec.Get("attachment.origin")
+	switch {
+	case h.IsSidechain:
+		return schema.AuthorAgent
+	case origin.Exists() && origin.Get("kind").String() != "human":
+		return schema.AuthorAgent
+	case h.IsMeta || rec.Get("attachment.isMeta").Bool():
+		return schema.AuthorSystem
+	case h.Entrypoint == "cli":
+		return schema.AuthorHuman
+	case strings.HasPrefix(h.Entrypoint, "sdk"):
+		return schema.AuthorSystem
+	case h.Entrypoint == rucodeEntrypoint:
+		return rucodeSender(text)
+	}
+	return schema.AuthorUnknown
 }

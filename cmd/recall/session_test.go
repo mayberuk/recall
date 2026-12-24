@@ -23,6 +23,7 @@ type lentBlocks struct {
 
 func (l lentBlocks) Len() int          { return (len(l.turns) + l.per - 1) / l.per }
 func (l lentBlocks) Interleaved() bool { return false }
+func (l lentBlocks) Size(int) int64    { return 1 << 16 }
 
 func (l lentBlocks) Read(i int, dst *schema.Batch) error {
 	for j := range dst.Buf {

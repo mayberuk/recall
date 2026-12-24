@@ -45,7 +45,11 @@ func setupCrossCheckout(t *testing.T) crossCheckout {
 		"RECALL_HOME=",
 		"XDG_DATA_HOME=",
 		"CLAUDE_PROJECTS_DIR=",
+		"CODEX_HOME=",
+		"RECALL_AGENT=",
 		"CLAUDE_CODE_SESSION_ID=",
+		"CODEX_THREAD_ID=",
+		"CODEX_SESSION_ID=",
 		"NO_COLOR=1",
 	)
 	return crossCheckout{binary: buildRecall(t), home: home, env: env, needle: needle, from: from}

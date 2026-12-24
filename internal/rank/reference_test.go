@@ -93,7 +93,7 @@ func refRankSession(id string, hits []schema.Hit, turns map[string]int) refSessi
 	for _, h := range hits {
 		n := refMatches(h)
 		s.HitCount += n
-		if h.Author == schema.AuthorAgent {
+		if h.Agent != "" {
 			s.AgentHits += n
 		}
 		repos[h.Repo] += n

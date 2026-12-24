@@ -22,6 +22,8 @@ type Header struct {
 	PromptSource    string
 	HasPromptSource bool
 	IsSidechain     bool
+	Entrypoint      string
+	IsMeta          bool
 }
 
 // Header reads every field the accessors expose in a single scan.
@@ -46,6 +48,8 @@ const (
 	fAgentID
 	fPromptSource
 	fIsSidechain
+	fEntrypoint
+	fIsMeta
 )
 
 // headerParse carries the scan's state. seen makes every field first-wins, which
@@ -121,6 +125,12 @@ func (p *headerParse) field(key, raw []byte) {
 	case "isSidechain":
 		if p.first(fIsSidechain) {
 			p.h.IsSidechain = truthy(raw)
+		}
+	case "entrypoint":
+		p.setString(fEntrypoint, &p.h.Entrypoint, raw)
+	case "isMeta":
+		if p.first(fIsMeta) {
+			p.h.IsMeta = truthy(raw)
 		}
 	}
 }

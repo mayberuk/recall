@@ -102,7 +102,7 @@ func TestTheTwoCatalogsStaySeparate(t *testing.T) {
 }
 
 func TestKnownCodexPayloadTypeCoversTheResponseItemCatalog(t *testing.T) {
-	want := []string{"function_call", "function_call_output", "message", "reasoning"}
+	want := []string{"custom_tool_call", "custom_tool_call_output", "function_call", "function_call_output", "message", "reasoning"}
 	got := make([]string, 0, len(knownCodexPayloadTypes))
 	for typ := range knownCodexPayloadTypes {
 		got = append(got, typ)

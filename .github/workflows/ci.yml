@@ -20,6 +20,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+      # The upgrade test builds the last release, which a shallow checkout lacks.
+      - run: git fetch --depth=1 origin tag v1.5.0
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go }}
@@ -38,6 +40,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # The upgrade test builds the last release, which a shallow checkout lacks.
+      - run: git fetch --depth=1 origin tag v1.5.0
       - uses: actions/setup-go@v7
         with:
           go-version: '1.25'

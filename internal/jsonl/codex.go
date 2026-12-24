@@ -36,6 +36,7 @@ func KnownCodexType(t string) bool { return knownCodexTypes[t] }
 var knownCodexPayloadTypes = map[string]bool{
 	"message": true, "function_call": true,
 	"function_call_output": true, "reasoning": true,
+	"custom_tool_call": true, "custom_tool_call_output": true,
 }
 
 // KnownCodexPayloadType reports whether this build has seen a response_item's

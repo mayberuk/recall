@@ -67,6 +67,10 @@ func author(v schema.Author) func(*schema.Hit) {
 	return func(h *schema.Hit) { h.Author = v }
 }
 
+func subagent(v string) func(*schema.Hit) {
+	return func(h *schema.Hit) { h.Agent = v }
+}
+
 func text(v string) func(*schema.Hit) {
 	return func(h *schema.Hit) { h.Text = v }
 }

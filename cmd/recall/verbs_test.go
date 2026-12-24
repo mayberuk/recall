@@ -1968,29 +1968,3 @@ func TestRecallAgentEnvChoosesTheCorpusWithNoProviderFlag(t *testing.T) {
 			ids, fixtures.NeedleMultiTierText)
 	}
 }
-
-// TestAFallenBackSelectionIsReportedOnStderrOnly covers the caller running
-// inside an agent whose session store is not on this machine: the run says
-// which corpus it actually read, on stderr, and stdout stays the answer a
-// pipe can parse.
-func TestAFallenBackSelectionIsReportedOnStderrOnly(t *testing.T) {
-	harness(t)
-	clearAgentDetection(t)
-	t.Setenv("CODEX_THREAD_ID", "0198f0e4-1c2b-7a3d-9f10-5b6c7d8e9f00")
-	t.Setenv("CODEX_HOME", filepath.Join(t.TempDir(), "missing-codex"))
-
-	got := freshRecall(t, "find", fixtures.NeedleMultiTierText, "--all", "--json")
-	if got.code != 0 {
-		t.Fatalf("exit %d, want 0\nstderr: %s", got.code, got.stderr)
-	}
-	for _, want := range []string{"codex", "claude-code", "session root does not exist"} {
-		if !strings.Contains(got.stderr, want) {
-			t.Errorf("stderr does not say %q; a fallback the caller cannot see is a corpus swapped silently:\n%s",
-				want, got.stderr)
-		}
-	}
-	// decodeJSON fails outright if any of that reason reached stdout.
-	if ids := answeredSessionIDs(t, got.stdout); !slices.Contains(ids, fixtures.SessNeedle) {
-		t.Errorf("answered sessions = %v, want the claude-code session %q it fell back to", ids, fixtures.SessNeedle)
-	}
-}

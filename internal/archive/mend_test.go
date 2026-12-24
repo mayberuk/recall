@@ -3,6 +3,7 @@ package archive
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/mayberuk/recall/internal/schema"
+	"github.com/mayberuk/recall/internal/strip"
 )
 
 func mended(t *testing.T, blob []byte, head int) []entry {
@@ -265,29 +267,165 @@ func TestAFirstTurnOfAnUnknownTierSurvivesDamageFurtherOn(t *testing.T) {
 	}
 }
 
-func TestAFileOfAnEarlierFormatIsNotMended(t *testing.T) {
-	e := entry{Turn: schema.Turn{Session: "s", UUID: "u", Tier: schema.TierConversation, Text: "x"}}
-	path := t.TempDir() + "/conversation.turns"
-	for magic, want := range map[string]int{oldMagic: 0, "recall-turns-X\n": 1} {
-		if err := os.WriteFile(path, appendEntry([]byte(magic), &e), 0o644); err != nil {
+// asFirstFormat rewrites a store's files as recall 1.0.0 left them: no block
+// table, no key file, no tails.
+func asFirstFormat(t *testing.T, s *Store) {
+	t.Helper()
+	m, ok := s.loadMeta()
+	if !ok {
+		t.Fatal("no metadata")
+	}
+	m.Version, m.Keys, m.Tails = 2, nil, nil
+	for _, tier := range tierFiles {
+		b, err := os.ReadFile(s.TierPath(tier))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
-		fr, err := openFramed(path)
-		if err != errUnframed {
-			t.Fatalf("opening %q: %v", magic, err)
+		_, head, ok := parseHeader(b, int64(len(b)))
+		if !ok {
+			t.Fatalf("%s has no header", tier)
 		}
-		in, sound, err := fr.salvage()
-		if err != nil || sound {
-			t.Fatalf("%q: sound %v, %v", magic, sound, err)
+		b = append([]byte(oldMagic), b[head:]...)
+		if err := os.WriteFile(s.TierPath(tier), b, 0o644); err != nil {
+			t.Fatal(err)
 		}
-		n := 0
-		var got entry
-		for _, ok := in.next(&got); ok; _, ok = in.next(&got) {
-			n++
+		m.Tiers[string(tier)] = tierState{Checksum: checksum(b), Bytes: int64(len(b)), Turns: m.Tiers[string(tier)].Turns}
+	}
+	if err := errors.Join(os.Remove(s.KeysPath()), s.writeMeta(m), s.writeChecksums()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAnArchiveOfTheFirstFormatKeepsItsTurns(t *testing.T) {
+	s, before := soloSessions(t)
+	asFirstFormat(t, s)
+	root := oneRecordCorpus(t, "s2", "u2", "2026-08-09T10:00:01.000Z", "bravo")
+	s = storeDecodedBy(t, root, s.dir, strip.ClaudeCode())
+	mustUpdate(t, s)
+	after := mustTurns(t, s)
+	for _, want := range before {
+		if !slices.Contains(after, want) {
+			t.Fatalf("turn %s is gone: %d turns of %d are left", want.UUID, len(after), len(before))
 		}
-		fr.close()
-		if n != want {
-			t.Errorf("under %q, %d turns were read, want %d", magic, n, want)
+	}
+	if len(after) != len(before)+1 {
+		t.Errorf("%d turns, want the %d there were and one more", len(after), len(before))
+	}
+}
+
+func TestOneFlippedBitInTheFormatLineCostsNothing(t *testing.T) {
+	want := strayTurns(rand.New(rand.NewPCG(7, 7)), 50)
+	sound, _ := encodeTier(want)
+	for bit := range len(tierMagic) * 8 {
+		blob := slices.Clone(sound)
+		blob[bit/8] ^= 1 << (bit % 8)
+		path := t.TempDir() + "/conversation.turns"
+		if err := os.WriteFile(path, blob, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got, sound := salvaged(t, path); sound || !slices.Equal(got, want) {
+			t.Errorf("bit %d of byte %d: sound %v, %d turns of %d, or not the same ones", bit%8, bit/8, sound, len(got), len(want))
+		}
+	}
+}
+
+func salvaged(t *testing.T, path string) (out []entry, sound bool) {
+	t.Helper()
+	fr, err := openFramed(path)
+	if err != nil && !errors.Is(err, errUnframed) {
+		t.Fatal(err)
+	}
+	defer fr.close()
+	in, sound, err := fr.salvage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var e entry
+	for _, ok := in.next(&e); ok; _, ok = in.next(&e) {
+		out = append(out, entry{Turn: e.Clone(), Seq: e.Seq})
+	}
+	if err := in.fault(); err != nil {
+		t.Fatal(err)
+	}
+	return out, sound
+}
+
+// Next to damage a turn is searched for others hidden in it. Its own fields and
+// text can come close to reading as one.
+func TestATurnThatNearlyReadsAsAnotherSurvivesACutBehindIt(t *testing.T) {
+	for name, change := range map[string]func(*entry){
+		"a branch named after a tier":           func(e *entry) { e.Repo, e.Branch = "", "result" },
+		"and a directory named after an author": func(e *entry) { e.Repo, e.Branch, e.CWD = "local", "result", "agent" },
+		"lines as long as a line break says": func(e *entry) {
+			e.Text = "words:\nabsolutely\nbackground\n2026-08-09\ninvocation\ncompletely\ndiscovered\neventually\nfoundation\ngeneration\nhelicopter\nimpossible\njournalist\n"
+		},
+	} {
+		turns := make([]entry, 6)
+		for i := range turns {
+			turns[i] = entry{Turn: schema.Turn{
+				Session: "5d0b7c46-8d05-4e93-a712-000000000001", UUID: fmt.Sprintf("8c1f7a52-1f5e-4a83-9d20-%012d", i),
+				TS: "2026-08-09T10:00:00.000Z", Tier: schema.TierConversation, Author: schema.AuthorAssistant,
+				Repo: "example/repo", Branch: "main", CWD: "/checkout", Text: "said",
+			}}
+		}
+		change(&turns[4])
+		blob, _ := encodeTier(turns)
+		path := t.TempDir() + "/conversation.turns"
+		if err := os.WriteFile(path, blob[:len(blob)-3], 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got, sound := salvaged(t, path); sound || !slices.Equal(got, turns[:5]) {
+			t.Errorf("%s: sound %v, %d turns of 5, or not the same ones", name, sound, len(got))
+		}
+	}
+}
+
+// Damage can shift the fields and still leave a block with the right number of
+// turns and the right end.
+func TestAFileWithControlCharactersInItsIdsIsDamaged(t *testing.T) {
+	turns := strayTurns(rand.New(rand.NewPCG(8, 8)), 5)
+	path := t.TempDir() + "/conversation.turns"
+	for name, field := range map[string]*string{"session": &turns[2].Session, "uuid": &turns[2].UUID, "time": &turns[2].TS} {
+		was := *field
+		for _, garbled := range []bool{false, true} {
+			if garbled {
+				*field = "8c1f\x187a52"
+			}
+			blob, _ := encodeTier(turns)
+			if err := os.WriteFile(path, blob, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, sound := salvaged(t, path); sound == garbled {
+				t.Errorf("%s garbled %v: sound %v", name, garbled, sound)
+			}
+		}
+		*field = was
+	}
+}
+
+// A turn next to damage is found by searching, which believes only an author
+// this build writes.
+func TestATurnOfEveryAuthorIsFoundAgainPastDamage(t *testing.T) {
+	for _, author := range authorCodes[1:] {
+		turns := strayTurns(rand.New(rand.NewPCG(9, 9)), 3)
+		for i := range turns {
+			turns[i].Session, turns[i].UUID = "5d0b7c46-8d05-4e93-a712-000000000001", fmt.Sprintf("8c1f7a52-1f5e-4a83-9d20-%012d", i)
+			turns[i].TS, turns[i].Tier, turns[i].Author, turns[i].Text = "2026-08-09T10:00:00.000Z", schema.TierConversation, author, "said"
+		}
+		blob := []byte{0}
+		var at []int
+		for i := range turns {
+			at = append(at, len(blob))
+			blob = appendEntry(blob, &turns[i])
+		}
+		for i := at[0]; i < at[1]; i++ {
+			blob[i] = 0xff
+		}
+		if got := mended(t, blob, 1); !slices.Equal(got, turns[1:]) {
+			t.Errorf("author %s: %d turns found past the damage, want the 2 there, or not the same ones", author, len(got))
 		}
 	}
 }

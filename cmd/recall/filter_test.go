@@ -25,6 +25,11 @@ func TestParseWhenReadsRelativeAgesAndDates(t *testing.T) {
 		{"1y", now.Add(-365 * 24 * time.Hour)},
 		{"2026-08-01", time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)},
 		{"2026-08-01T09:30:00Z", time.Date(2026, 8, 1, 9, 30, 0, 0, time.UTC)},
+		{"2026-08-01T09:30", time.Date(2026, 8, 1, 9, 30, 0, 0, time.UTC)},
+		{"2026-08-01T09:30Z", time.Date(2026, 8, 1, 9, 30, 0, 0, time.UTC)},
+		{"2026-08-01T09:30-05:00", time.Date(2026, 8, 1, 14, 30, 0, 0, time.UTC)},
+		{"2026-08-01 09:30:15", time.Date(2026, 8, 1, 9, 30, 15, 0, time.UTC)},
+		{"45min", now.Add(-45 * time.Minute)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.in, func(t *testing.T) {
@@ -107,7 +112,7 @@ func TestAuthorBranchAgentAndSessionNarrowIndependently(t *testing.T) {
 // worse than useless, and Claude Code names the session in the environment, so
 // the exclusion is exact rather than a guess.
 func TestTheCallingSessionIsExcludedAndCounted(t *testing.T) {
-	f := filter{self: "mine"}
+	f := filter{selves: []string{"mine"}}
 	keep := f.keep()
 	if keep(&schema.Turn{Session: "mine"}) {
 		t.Error("the calling session was searched")
@@ -131,7 +136,7 @@ func TestSkippedTurnsAreCountedOnceOnASearchThatFindsNothing(t *testing.T) {
 	}
 	c := corpusOf(render.Scope{Repo: "front"},
 		said("mine", "front", "apple"), said("mine", "front", "berry"), said("mine", "back", "plum"), said("other", "front", "pear"))
-	f := &searchFlags{filter: filter{self: "mine"}, Limit: 10}
+	f := &searchFlags{filter: filter{selves: []string{"mine"}}, Limit: 10}
 	s := searchIn(t, c, "zzzzz qqqqq", f)
 	elsewhereOf(t, c, "zzzzz qqqqq", f)
 	if s.skipped.self != 2 {
@@ -143,7 +148,7 @@ func TestSkippedTurnsAreCountedOnceOnASearchThatFindsNothing(t *testing.T) {
 }
 
 func TestAnExclusionThatSkippedNothingIsNotDeclared(t *testing.T) {
-	f := filter{self: "mine", dropRecall: true}
+	f := filter{selves: []string{"mine"}, dropRecall: true}
 	keep := f.keep()
 	keep(&schema.Turn{Session: "other", Tier: schema.TierConversation, Text: "ordinary prose"})
 	if got := f.snapshot().narrowings(); len(got) != 0 {
@@ -344,6 +349,17 @@ func TestLimitsNamesEveryNarrowingFlagThatWasSet(t *testing.T) {
 	}
 }
 
+func TestLimitsKeepsTheTimeOfDayInUTC(t *testing.T) {
+	f := filter{
+		since: time.Date(2026, 8, 1, 9, 30, 0, 0, time.FixedZone("CDT", -5*60*60)),
+		until: time.Date(2026, 8, 2, 0, 0, 0, 0, time.UTC),
+	}
+	got := f.limits(3, 10)
+	if want := "--since 2026-08-01T14:30 --until 2026-08-02"; len(got) != 1 || got[0].Flag != want {
+		t.Errorf("limits() = %v, want one Limit reading %q", got, want)
+	}
+}
+
 func TestLimitsIsNilWhenNothingWasNarrowed(t *testing.T) {
 	var f filter
 	if got := f.limits(5, 5); got != nil {
@@ -367,7 +383,7 @@ func TestNotIsRepeatable(t *testing.T) {
 // The scan runs the predicate from one goroutine per shard, so a session or a
 // run of recall's own output that straddles two shards is counted from both.
 func TestDropCountsAreExactAcrossParallelScanWorkers(t *testing.T) {
-	f := filter{self: "mine", dropRecall: true}
+	f := filter{selves: []string{"mine"}, dropRecall: true}
 	keep := f.keep()
 	const workers, each = 8, 500
 	var wg sync.WaitGroup

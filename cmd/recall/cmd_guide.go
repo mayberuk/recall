@@ -39,13 +39,14 @@ func (s *verbSearcher) Preamble(context.Context) (string, error) {
 	return guideBrief, nil
 }
 
-const guideText = `recall — what was said in any past session of the selected agent, on this machine.
-One query reaches every checkout of a repo, not just the one you are standing in.
+const guideText = `recall — what was said in any past coding-agent session on this machine.
+One query reaches every agent and every checkout of a repo.
 
 WHICH COMMAND
   which session was that          recall find <query>
   what did we conclude            recall turns <query>        the passages themselves
                                   recall show <session> <q>   that session, in context
+  what did I type                 recall turns --session <id> --mine
   when did this come up           recall when <query>
   where did that session stand    recall recap [session]   (spends model tokens)
   how did that session behave     recall stats <session>
@@ -72,18 +73,21 @@ HOW A QUERY IS READ
 
 WHAT IS SEARCHED, AND WHAT IS NOT
   Conversation only, by default. Tool output is 58% of the store and is only
-  searched with --results; tool command lines with --tools.
+  searched with --results; tool command lines with --tools, where a call that
+  merely searched ranks lower.
   Only the repo you are in, across all its checkouts. --all reaches the machine.
-  Your own session and recall's own past output are excluded, because both
-  answer the question with itself. --include-self and --include-recall undo that.
-  Every one of these narrowings is printed in the ── footer. If the footer does
-  not mention it, it did not happen.
-  Both numbers in "N sessions · M searched" are within the scope you asked for,
-  so they change with --all, --repo and --session. They are not corpus totals.
+  Every agent's sessions; --provider or RECALL_AGENT narrows to one.
+  Your own session and recall's own past output are excluded;
+  --include-self and --include-recall undo that.
+  Every narrowing but repo scope is in the ── footer; if the footer does not
+  mention it, it did not happen.
+  "N sessions · M searched" counts within your scope (--all, --repo,
+  --session), not the whole corpus.
 
 NARROWING
-  --since 2w --until 3d      also 12h, 2026-08-01
-  --author human|assistant|agent|system     --mine is --author human
+  --since 2w --until 3d      also 12h, 45min, 2026-08-01, 2026-08-01T09:30 (UTC)
+  --author human|assistant|agent|system|unknown     --mine is --author human
+  unknown: sender not recorded (RuCode). --mine leaves it out and says so.
   --branch <name>   --agent <name>   --session <id>   --repo <name>
 
 CONTEXT COST
@@ -92,7 +96,6 @@ CONTEXT COST
   --limit N          sessions shown (default 10)
   --budget 2000      shape the answer down to roughly that many tokens
   --max-bytes N      refuse above N bytes (default 65536)
-  Every answer ends with its own size and rough token count.
 
 MACHINE FORMS
   --json             one object: everything the text form shows, and more
@@ -100,7 +103,7 @@ MACHINE FORMS
   --ids              session ids only, one per line
 
 SESSION IDS
-  Any unique prefix works: recall show 5fd86b00
+  Any unique prefix, RuCode thread id or t3-thread:// link: recall show 5fd86b00
   recall turns stamps each passage session:uuid, and recall show <session>
   --turn <uuid> jumps straight back to it.
   show quotes turns whole, so one window can be tens of kilobytes: --chars N
@@ -115,15 +118,12 @@ EXIT CODES
 
 RECIPES
   recall find "build number" --since 2w --not testbuild --author assistant
-  recall turns "why did we pick bitrise" --all
-  recall find agvtool --ids | head -1 | xargs recall show
-  recall when codepush --brief
 `
 
 // guideBrief keeps what a caller cannot guess elsewhere — how a query is
 // read, what is searched, the footer contract — and drops what the tool
 // descriptions, argument schemas, or the CLI itself already carry.
-const guideBrief = `recall — what was said in any past session of the selected agent, on this machine.
+const guideBrief = `recall — what was said in any past coding-agent session on this machine.
 
 HOW A QUERY IS READ
   Terms are ANDed; a query no turn carries in full degrades to the turns
@@ -131,6 +131,7 @@ HOW A QUERY IS READ
   "quoted words" match together. --all-terms requires every term. --not <term>
   skips turns carrying it. --exact turns off stemming, near-neighbor
   correction and the synonym table below.
+  With no query, turns lists oldest first; give session, since or until.
   Matching is case-insensitive and matches inside words, and a camelCase or
   acronym boundary ranks as a whole word, not a lesser inside match.
   A term nothing carries may be corrected to a one-edit neighbor the corpus
@@ -140,12 +141,18 @@ HOW A QUERY IS READ
 
 WHAT IS SEARCHED, AND WHAT IS NOT
   Conversation only, by default; --results adds tool output, --tools adds
-  command lines. Only the current repo, across its checkouts; --all reaches
-  the machine. Your own session and recall's own past output are excluded;
+  command lines, ranking a call that merely searched for your words below
+  the one that ran them. Only the current repo, across its checkouts; --all
+  reaches the machine. Every agent's sessions, unless --provider or RECALL_AGENT
+  names one. Your own session and recall's own past output are excluded;
   --include-self and --include-recall undo that.
-  Every narrowing above, plus any correction or synonym substitution, is
-  printed in the ── footer. If the footer does not mention it, it did not
-  happen.
+  Author "unknown" (shown as unknown sender) is a message whose tool records no
+  sender: the user or an agent. --mine leaves it out and says how many.
+  Apart from the repo scope, every narrowing above, plus any correction or
+  synonym substitution, is printed in the ── footer. If the footer does not
+  mention it, it did not happen.
+  A session is named by an id, a unique prefix of one, or a RuCode thread id
+  or t3-thread:// link.
 
 EXIT CODES
   0 hits   1 ran and matched nothing   2 bad usage   3 archive unreadable

@@ -8,6 +8,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`recall turns` with no query lists turns in time order**, oldest first, filtered by `--session`,
+  `--since`, `--until`, `--mine` and the other narrowing flags, with `--skip` for the next page.
+  `--mine` leaves out messages sent through RuCode, whose sender is not recorded. MCP
+  `recall_turns` no longer requires `query`.
+- **A RuCode thread id or `t3-thread://` link works wherever a session id does**: `show`, `recap`,
+  `resume`, `stats`, `--session` and the MCP equivalents. Ids starting `thread:`, `mcp:`, `import:`,
+  `codex-run:` or `workflow:` and `[title](t3-thread://…)` links count too. `--session` matches all the thread's sessions; the
+  others use the newest archived one and name the rest. It asks `t3 thread show`, and needs a RuCode
+  release that reports `sessionIds`.
+- **The command you ran ranks above searches for it.** With `--tools`, a tool call whose every
+  match sits inside a search (`rg`, `grep`, `git log -S`, `find -name`, `recall`, the Grep and Glob
+  tools and the like) ranks lower. Nothing is hidden and no count changes.
+- **`--since` and `--until` take a time of day** (`2026-08-01T09:30`, UTC) and ages in minutes
+  (`45min`).
+- **`recall mcp serve --tools find,turns,show`** offers only the tools it names.
+- **Messages sent while an agent is working are kept.** Claude Code records them apart from the
+  rest of the conversation, and recall skipped them.
+- **A new author, `unknown`, shown as "unknown sender".** RuCode records no sender for what it
+  delivers, so your messages there were counted as the harness's and ranked at a quarter weight;
+  they now rank like a typed message. `--mine` still returns only what you typed, and the footer
+  says how many messages of unknown sender it left out. `--author unknown` returns them.
+- **RuCode's own words say who else wrote.** A message another agent sent is filed `agent`, from
+  the line RuCode puts first on it, and RuCode's notices (wake digests, pull request updates,
+  delegated task results, restart notes) are filed `system`. The same goes for the Codex sessions
+  RuCode started, where all of these counted as yours. `recap` reads another agent's messages to a
+  session, which it skipped as subagent traffic, and counts them apart. `find`'s "from subagents"
+  still counts only subagents.
+- **Codex `exec` calls and their output are archived**, under `--tools` and `--results`. Only
+  `function_call` records were read before, which left out most of Codex's tool output.
 - **`recall stats <session>`** says how a Claude Code or Codex session behaved, in at most fifteen
   lines or as `--json`: its times and models, tool calls and failures, the three largest tool
   outputs, tokens and the largest context of one request, compactions, and subagents. It reads the
@@ -16,11 +45,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **The footer prints the date of a `--since` or `--until` age in UTC**, no longer in local time.
+- **Every agent is searched by default.** With no `--provider` and no `RECALL_AGENT`, or either set
+  to `auto`, a command reads every agent that has sessions on the machine, not only the one asking.
+  When it read more than one, each result names its agent (`provider` in JSON), and a narrowed
+  search says in the footer which agents it left out. A Codex session's own id is now left out of
+  its searches, as a Claude Code one is. An agent that cannot be read is named on stderr and in the
+  footer, and the others are searched; if they hold nothing, the command fails rather than report
+  no hits.
+- **The first command after upgrading takes longer, once.** It reads the transcripts still on disk
+  again, so that past sessions get the changes above, and says so on stderr. A turn whose
+  transcript is gone is left exactly as it was. A transcript that cannot be read then, or a
+  session folder that is not there, is read once it can be.
+- **Codex's injected instructions are no longer yours.** `AGENTS.md`, the environment block and
+  skill bodies are filed as `system`. Rollouts from Codex 0.72 carry nothing to tell them apart
+  and are unchanged.
 - **Memory no longer grows with the archive.** Every command used to read whole tier files into
   memory; now a pass reads 256 KB blocks into buffers it reuses, keeps 80 bytes for each matching
   turn, and reads back the text of only the turns it prints. Answers are unchanged, byte for byte,
   but for the count corrected below and, in a search over several agents, hits that tie: those now
-  come agent by agent.
+  come agent by agent. A turn longer than a block makes that block longer, so those over 1 MB are
+  read one at a time into one set of buffers, not one for each core: a search of sessions with an
+  8 MB message in one of every four peaks at 31 MB.
   Peak memory, 1.5.0 against this:
 
   | | 1.4 GB archive | 5.3 GB archive |
@@ -49,9 +95,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and one damaged spot could leave made-up turns behind it. `recall doctor` now goes by the turns
   themselves: it keeps each one the damage did not touch. An ordinary update that meets damage in a
   tier it has to rewrite stops and says so, where it used to drop the turns past it.
+  A turn that only looks like one, in the bytes damage left behind, is told apart by its author and
+  time as well as its ids, and a long damaged stretch no longer makes the repair slow: 0.7 s for a
+  510 MB file with one.
+- **An archive written by 1.0.0 keeps its turns.** Its files hold the same turns without a block
+  table. They are now read and rewritten in the current format, where they were taken for damage and
+  rebuilt from the transcripts still on disk.
 
 ### Fixed
 
+- **A suggested command survives the shell.** A query or flag value holding `;`, `&`, `|`,
+  parentheses, a glob or a newline is now quoted.
 - **A build of a store with one very long transcript no longer holds every other one in memory
   while it waits.**
 - **Skipped turns are counted once.** A search that found nothing, or not everything, reads the

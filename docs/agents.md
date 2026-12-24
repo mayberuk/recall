@@ -55,23 +55,36 @@ Two agents are registered: **Claude Code** (`~/.claude/projects`) and **Codex CL
 `agents/codex/` inside the archive directory, so an existing Claude Code archive never needs to
 rebuild to pick up the second agent.
 
-By default `recall` detects which agent is asking, cheapest and most certain signal first:
-`CODEX_THREAD_ID` or `CODEX_SESSION_ID`, then `GEMINI_CLI`, then `CURSOR_AGENT`, else Claude
-Code. Gemini CLI and Cursor are detected but have no reader yet, so a run that detects either falls
-back to reading Claude Code's archive and says so in the coverage footer, rather than guessing.
+By default every registered agent that has sessions on this machine is searched, whichever one
+is asking: the answer may be in another one's session. An agent counts if its session store exists,
+or if recall already holds an archive of it.
 
-`--provider` overrides detection: `auto` (the default) lets the environment decide, an agent name
-(`claude-code`, `codex`) pins one, and `all` reads every registered agent whose session store
-exists. `RECALL_AGENT` is the same choice as an environment variable, for a caller that can't
-pass a flag, and the flag wins if both are set. `--provider` is a different flag from `--agent`:
-`--agent` narrows results to a subagent nickname *within* whichever corpus was already chosen, it
-does not choose the corpus.
+`--provider` narrows the run: an agent name (`claude-code`, `codex`) pins one, `all` reads every
+agent, and `auto` (the default) is every agent unless `RECALL_AGENT` names one. `RECALL_AGENT` is
+the same choice as an environment variable, for a caller that can't pass a flag, and the flag wins
+if both are set. `--provider` is a different flag from `--agent`: `--agent` narrows results to a
+subagent nickname *within* whichever corpus was already chosen, it does not choose the corpus.
 
-`find`, `turns`, `when`, `show` and `doctor` all read whichever agent
-`--provider`/`RECALL_AGENT` resolves to, `all` included. One query then searches every
-registered agent's archive. What is refused is naming
-an agent this build has no reader for: `--provider gemini` exits 2 with
-`ERROR_CODE=arg_error` rather than answering out of Claude Code's corpus under Gemini's name. An
-agent that was merely *detected* is judged differently: an environment that says Codex with no
-Codex session store on disk falls back to Claude Code and prints why on stderr, because nothing
-was promised about an agent nobody asked for by name.
+When more than one agent was searched, every result names its own: in the header line, and as
+`provider` in `--json` and `--format jsonl`. When a run was narrowed, the footer says which agents
+were not searched. Naming an agent this build has no reader for is refused: `--provider gemini`
+exits 2 with `ERROR_CODE=arg_error` rather than answering out of another agent's corpus under
+Gemini's name.
+
+An agent whose sessions or archive cannot be read does not stop a search of the others: stderr and
+the footer name it and say why. The command fails, with that agent's error and exit 3, when it was
+the only one asked for or the only one there is, or when nothing was found in the rest.
+
+The calling session is left out of its own searches, found through `CLAUDE_CODE_SESSION_ID`,
+`CODEX_THREAD_ID` and `CODEX_SESSION_ID`.
+
+## Who sent a message
+
+`--author` takes `human`, `assistant`, `agent`, `system` or `unknown`. `agent` is a subagent's
+turn, or a message another agent sent the session.
+
+RuCode records no sender for the messages it delivers, so recall reads the words RuCode puts first
+on them: another agent's is `agent` and a RuCode notice is `system`. The rest are `unknown`. Such a
+message is usually the user's, but can also be a scheduled prompt, or a notice or agent message
+that carries none of those words. It ranks like a typed message. `--mine` returns only what was
+typed, and the footer counts the messages of unknown sender it left out.

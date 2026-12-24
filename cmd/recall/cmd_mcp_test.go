@@ -352,6 +352,8 @@ func TestMcpRefusesAnUnknownSubcommandAndAnUnknownClient(t *testing.T) {
 		{"unknown client", []string{"config", "emacs"}, `unknown client "emacs"`},
 		{"install unknown client", []string{"install", "emacs"}, `unknown client "emacs"`},
 		{"export with no directory", []string{"export"}, "export needs a directory"},
+		{"serve with an unknown tool", []string{"serve", "--tools", "find,doctor"}, `no tool is called "doctor"`},
+		{"tools named for another sub-command", []string{"config", "cursor", "--tools", "find"}, "--tools belongs to"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, errOut bytes.Buffer
@@ -615,7 +617,7 @@ func TestASearchThatMatchesNothingIsAnEmptyAnswerNotAFailure(t *testing.T) {
 		t.Error("the empty answer carries no coverage block, which is the whole point of returning it")
 	}
 
-	turns, err := s.Turns(ctx, mcp.TurnsArgs{SearchArgs: mcp.SearchArgs{Query: miss, All: true}})
+	turns, err := s.Turns(ctx, mcp.TurnsArgs{Query: miss, SearchArgs: mcp.SearchArgs{All: true}})
 	if err != nil {
 		t.Fatalf("turns with no hits returned an error: %v", err)
 	}
@@ -1140,7 +1142,7 @@ func TestEveryToolsStructuredContentValidatesAgainstItsOwnOutputSchema(t *testin
 	// working directory.
 	calls := map[string]any{
 		toolFind:  mcp.FindArgs{SearchArgs: mcp.SearchArgs{Query: fixtures.NeedleConversation, All: true}},
-		toolTurns: mcp.TurnsArgs{SearchArgs: mcp.SearchArgs{Query: fixtures.NeedleConversation, All: true}},
+		toolTurns: mcp.TurnsArgs{Query: fixtures.NeedleConversation, SearchArgs: mcp.SearchArgs{All: true}},
 		toolShow:  mcp.ShowArgs{Session: fixtures.SessNeedle},
 		toolWhen:  mcp.WhenArgs{SearchArgs: mcp.SearchArgs{Query: fixtures.NeedleConversation, All: true}},
 		toolGuide: mcp.GuideArgs{},
@@ -1308,6 +1310,7 @@ func buildRecallForWireTest(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "recall")
 	cmd := exec.Command("go", "build", "-o", bin, ".")
+	cmd.Env = append(os.Environ(), "HOME="+callerHome)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build -o %s .: %v\n%s", bin, err, out)
 	}

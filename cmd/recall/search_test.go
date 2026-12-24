@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -82,18 +83,20 @@ func TestBuildFilterKeepsAnExplicitlyNamedOwnSession(t *testing.T) {
 	if err := f.buildFilter(time.Now()); err != nil {
 		t.Fatalf("buildFilter: %v", err)
 	}
-	if f.filter.self != "" {
-		t.Errorf("self = %q, want empty — naming the session overrides the default exclusion", f.filter.self)
+	if len(f.filter.selves) != 0 {
+		t.Errorf("selves = %q, want none — naming the session overrides the default exclusion", f.filter.selves)
 	}
 }
 
-func TestCallingSessionReadsTheEnvironmentUnlessIncluded(t *testing.T) {
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "abc-123")
-	if got := callingSession(false); got != "abc-123" {
-		t.Errorf("callingSession(false) = %q, want the environment value", got)
+func TestCallingSessionsReadsEveryAgentsVariableUnlessIncluded(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "claude-1")
+	t.Setenv("CODEX_THREAD_ID", "codex-thread")
+	t.Setenv("CODEX_SESSION_ID", "codex-thread")
+	if got, want := callingSessions(false), []string{"claude-1", "codex-thread"}; !slices.Equal(got, want) {
+		t.Errorf("callingSessions(false) = %q, want %q", got, want)
 	}
-	if got := callingSession(true); got != "" {
-		t.Errorf("callingSession(true) = %q, want empty — --include-self clears the exclusion", got)
+	if got := callingSessions(true); len(got) != 0 {
+		t.Errorf("callingSessions(true) = %q, want none — --include-self clears the exclusion", got)
 	}
 }
 
@@ -206,14 +209,14 @@ func TestElsewhereGroupsHitsByRepoAndExcludesTheScopedOne(t *testing.T) {
 }
 
 func TestShellArgQuotesOnlyWhatNeedsIt(t *testing.T) {
-	if got := shellArg("agvtool"); got != "agvtool" {
-		t.Errorf("shellArg(plain word) = %q, want it unchanged", got)
+	if got := render.ShellArg("agvtool"); got != "agvtool" {
+		t.Errorf("render.ShellArg(plain word) = %q, want it unchanged", got)
 	}
-	if got := shellArg("build number"); got != "'build number'" {
-		t.Errorf("shellArg(with a space) = %q, want %q", got, "'build number'")
+	if got := render.ShellArg("build number"); got != "'build number'" {
+		t.Errorf("render.ShellArg(with a space) = %q, want %q", got, "'build number'")
 	}
-	if got := shellArg("it's broken"); got != `'it'\''s broken'` {
-		t.Errorf("shellArg(with a quote) = %q, want the escaped form", got)
+	if got := render.ShellArg("it's broken"); got != `'it'\''s broken'` {
+		t.Errorf("render.ShellArg(with a quote) = %q, want the escaped form", got)
 	}
 }
 

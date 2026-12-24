@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/mayberuk/recall/internal/fperr"
 	"github.com/mayberuk/recall/internal/jsonl"
@@ -146,15 +147,19 @@ func (p *CodexProvider) Stats(rec jsonl.Record, thread string, c *stats.Collecto
 			return
 		}
 		switch payload.Get("type").String() {
-		case codexFunctionCall, "custom_tool_call":
+		case codexFunctionCall, codexCustomToolCall:
 			c.Call(codexCallID(rec, payload), payload.Get("name").String())
-		case codexFunctionCallOutput, "custom_tool_call_output":
+		case codexFunctionCallOutput, codexCustomToolOutput:
 			id := codexCallID(rec, payload)
+			chars := textChars(payload.Get("output"))
+			if payload.Get("type").String() == codexCustomToolOutput {
+				chars = utf8.RuneCountInString(codexCustomOutput(payload))
+			}
 			c.Result(stats.Result{
 				CallID: id,
 				Tool:   payload.Get("name").String(),
 				Time:   at,
-				Chars:  textChars(payload.Get("output")),
+				Chars:  chars,
 				Turn:   func() string { return resultTurn(Codex().Decoder("").Turns(rec)) },
 			})
 		}

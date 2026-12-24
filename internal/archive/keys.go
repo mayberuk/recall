@@ -171,8 +171,8 @@ func (s *Store) writeKeys(k *keyIndex) (tierState, error) {
 
 // scanBase derives the key index from the base tier files themselves, and says
 // which of them are damaged. Of those it indexes what can still be read, which
-// is exactly what the fold that follows keeps.
-func (s *Store) scanBase() (keyIndex, map[schema.Tier]bool, error) {
+// is exactly what the fold that follows keeps. note, if set, is shown every turn.
+func (s *Store) scanBase(note func(*entry)) (keyIndex, map[schema.Tier]bool, error) {
 	var k keyIndex
 	torn := map[schema.Tier]bool{}
 	for _, tier := range tierFiles {
@@ -189,6 +189,9 @@ func (s *Store) scanBase() (keyIndex, map[schema.Tier]bool, error) {
 		var e entry
 		for frame, ok := in.next(&e); ok; frame, ok = in.next(&e) {
 			k.add(&e, frame)
+			if note != nil {
+				note(&e)
+			}
 		}
 		err = in.fault()
 		fr.close()

@@ -2,8 +2,11 @@ package mcp
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"sync"
 
+	"github.com/mayberuk/recall/internal/fperr"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -25,6 +28,27 @@ const (
 	toolTurns = "recall_turns"
 	toolWhen  = "recall_when"
 )
+
+const toolPrefix = "recall_"
+
+var toolNames = []string{toolFind, toolGuide, toolShow, toolTurns, toolWhen}
+
+// leftOut is the tools that verbs does not name, which is none when it is empty.
+func leftOut(verbs []string) ([]string, error) {
+	if len(verbs) == 0 {
+		return nil, nil
+	}
+	rest := slices.Clone(toolNames)
+	for _, v := range verbs {
+		name := toolPrefix + v
+		if !slices.Contains(toolNames, name) {
+			return nil, fperr.New(fperr.ArgError, "no tool is called %q — recall serves %s",
+				v, strings.ReplaceAll(strings.Join(toolNames, ", "), toolPrefix, ""))
+		}
+		rest = slices.DeleteFunc(rest, func(t string) bool { return t == name })
+	}
+	return rest, nil
+}
 
 // calls is one query at a time. The SDK dispatches tool calls concurrently and
 // the archive refresh underneath a search writes to disk, so two of them in
@@ -54,7 +78,7 @@ func registerTools(s *mcpsdk.Server, c *calls) {
 		tool(toolShow, "recall show", "recover what was concluded, with the turns around it"),
 		serialized(c, c.searcher.Show))
 	mcpsdk.AddTool(s,
-		tool(toolTurns, "recall turns", "the passages themselves, ranked across every session at once"),
+		tool(toolTurns, "recall turns", "the passages themselves, ranked across every session; without a query, turns oldest first"),
 		serialized(c, c.searcher.Turns))
 	mcpsdk.AddTool(s,
 		tool(toolWhen, "recall when", "place a topic in time: first said, last said, and the months between"),
