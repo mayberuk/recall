@@ -18,6 +18,10 @@ func buildRelease(t *testing.T) string {
 	t.Helper()
 	root := repoRoot(t)
 	if exec.Command("git", "-C", root, "rev-parse", "--verify", "--quiet", lastRelease+"^{commit}").Run() != nil {
+		// A skip reads as a pass, so CI has to fetch the tag.
+		if os.Getenv("CI") != "" {
+			t.Fatalf("%s is not in this checkout", lastRelease)
+		}
 		t.Skipf("%s is not in this checkout", lastRelease)
 	}
 	dir := t.TempDir()

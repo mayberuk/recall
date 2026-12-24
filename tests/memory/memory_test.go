@@ -63,6 +63,9 @@ const (
 	rare    = "zebra"
 	common  = "e"
 	missing = "zebrq"
+
+	// hidden is said nowhere until hideARecord writes it.
+	hidden = " quokkaquokka "
 )
 
 type archive struct {
@@ -270,7 +273,11 @@ func checks(t *testing.T, small, large archive) []check {
 		// The control never rereads, so it has nothing to fail this with.
 		{name: "reread after an upgrade", limit: bulkLimit, passable: true, measure: func(t *testing.T, binary string) int64 {
 			forgetDecoder(t, large.home)
-			return peak(t, binary, large.env(large.home), "find", rare, "--all")
+			hideARecord(t, large.transcript)
+			took := peak(t, binary, large.env(large.home), "find", rare, "--all")
+			// Finds nothing, and so fails, unless the transcript was read again.
+			peak(t, binary, large.env(large.home), "find", hidden, "--all", "--exact", "--no-update")
+			return took
 		}},
 		{name: "update after one transcript grew", limit: updateLimit, passable: true, measure: func(t *testing.T, binary string) int64 {
 			f, err := os.OpenFile(large.transcript, os.O_APPEND|os.O_WRONLY, 0)
@@ -283,6 +290,34 @@ func checks(t *testing.T, small, large archive) []check {
 			}
 			return peak(t, binary, large.env(large.home), "find", rare, "--all")
 		}},
+	}
+}
+
+// hideARecord overwrites the first record of a transcript with another one of
+// the same length and keeps the file's time, a change only a read of the whole
+// file can see.
+func hideARecord(t *testing.T, path string) {
+	t.Helper()
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range [][2]string{{`"uuid":"`, "ffffffff"}, {`"text":"`, hidden}} {
+		at := bytes.Index(data, []byte(field[0]))
+		if at < 0 {
+			t.Fatalf("no %s in %s", field[0], path)
+		}
+		copy(data[at+len(field[0]):], field[1])
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
 	}
 }
 
