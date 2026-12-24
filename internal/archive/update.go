@@ -427,9 +427,8 @@ func (in *intakeOf) take(list []arrival) error {
 		if e.UUID == "" {
 			got, err := in.holdsFrame(&list[i])
 			// A session filed under two repos keeps each turn's own.
-			if now := ""; placed && !got && err == nil {
-				if now = in.repo(e.CWD); now != e.Repo {
-					was := e.Repo
+			if placed && !got && err == nil {
+				if was, now := e.Repo, in.repo(e.CWD); now != was {
 					e.Repo = now
 					got, err = in.holdsFrame(&list[i])
 					e.Repo = was
