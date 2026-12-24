@@ -76,7 +76,7 @@ func (s *searchFlags) bind(fs *flag.FlagSet) { s.bindFor(fs, "sessions", "sessio
 
 func (s *searchFlags) bindFor(fs *flag.FlagSet, unit, ids string) {
 	s.SearchFlags.Bind(fs)
-	fs.BoolVar(&s.Mine, "mine", s.Mine, "only turns you typed (the same as --author human)")
+	fs.BoolVar(&s.Mine, "mine", s.Mine, "only turns you typed, not yet those sent through RuCode (the same as --author human)")
 	fs.BoolVar(&s.Exact, "exact", s.Exact, "match terms literally, without stem expansion")
 	fs.BoolVar(&s.AllTerms, "all-terms", s.AllTerms, "require every term, returning nothing rather than the best partial match")
 	fs.Var(&s.Not, "not", "skip turns carrying this term; repeatable")

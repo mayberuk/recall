@@ -9,10 +9,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - **`recall turns` with no query lists turns in time order**, oldest first, filtered by `--session`,
-  `--since`, `--until`, `--mine` and the other narrowing flags, with `--skip` for the next page. MCP
+  `--since`, `--until`, `--mine` and the other narrowing flags, with `--skip` for the next page.
+  `--mine` does not yet cover messages sent through RuCode. MCP
   `recall_turns` no longer requires `query`.
 - **A RuCode thread id or `t3-thread://` link works wherever a session id does**: `show`, `recap`,
-  `resume`, `--session` and the MCP equivalents. `--session` matches all the thread's sessions; the
+  `resume`, `--session` and the MCP equivalents. Ids starting `thread:`, `mcp:`, `import:`,
+  `codex-run:` or `workflow:` and `[title](t3-thread://…)` links count too. `--session` matches all the thread's sessions; the
   others use the newest archived one and name the rest. It asks `t3 thread show`, and needs a RuCode
   release that reports `sessionIds`.
 - **The command you ran ranks above searches for it.** With `--tools`, a tool call whose every

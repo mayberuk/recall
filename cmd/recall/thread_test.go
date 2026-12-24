@@ -328,3 +328,172 @@ func TestAThreadLinkWithoutT3SaysT3IsMissing(t *testing.T) {
 		}
 	}
 }
+
+// The id shapes RuCode builds: a prefix, then percent-encoded parts joined by colons.
+const (
+	delegatedThread = "thread:delegated-task:command%3Amcp%3Aenv-one%3Adelegate%3Areview-1"
+	subagentThread  = "thread:subagent:8ce4c43295d53ef6"
+	launchThread    = "mcp:launch:ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12"
+	oddThread       = "thread:dp-pair:run_1.2~a!(b)*'c"
+	linkPrefix      = "t3-thread://v2/env-one/"
+)
+
+var acceptedThreadRefs = map[string]struct{ ref, id string }{
+	"bare UUID":        {threadID, threadID},
+	"delegated task":   {delegatedThread, delegatedThread},
+	"subagent":         {subagentThread, subagentThread},
+	"provider":         {"thread:provider:claudeAgent:native-thread:n-1", "thread:provider:claudeAgent:native-thread:n-1"},
+	"encoded leftover": {oddThread, oddThread},
+	"mcp launch":       {launchThread, launchThread},
+	"mcp UUID":         {"mcp:" + threadID, "mcp:" + threadID},
+	"import":           {"import:claudeAgent:" + threadID, "import:claudeAgent:" + threadID},
+	"codex run":        {"codex-run:" + subagentThread + ":turn-item:codex:item_1", "codex-run:" + subagentThread + ":turn-item:codex:item_1"},
+	"workflow":         {"workflow:0f0f0f0f", "workflow:0f0f0f0f"},
+	"link":             {threadLink, threadID},
+	"link to a task":   {linkPrefix + delegatedThread, delegatedThread},
+	"link to a launch": {linkPrefix + launchThread, launchThread},
+	"autolink":         {"<" + linkPrefix + subagentThread + ">", subagentThread},
+	"Markdown link":    {"[Pack the vans](" + linkPrefix + delegatedThread + ")", delegatedThread},
+	"Markdown escapes": {`[Pack \[the\] vans (again)](` + threadLink + ")", threadID},
+	"Markdown angled":  {"[Pack](<" + linkPrefix + oddThread + ">)", oddThread},
+}
+
+func TestEveryThreadIDFormReachesT3AsOneArgument(t *testing.T) {
+	for name, tc := range acceptedThreadRefs {
+		t.Run(name, func(t *testing.T) {
+			threadStore(t)
+			argsFile := fakeT3(t, threadJSON(newerSession), 0)
+
+			out, err := callShow(t, tc.ref)
+			if err != nil {
+				t.Fatalf("show %q: %v", tc.ref, err)
+			}
+			if !strings.Contains(out, "newer ask: pack the vans") {
+				t.Errorf("show did not open the thread's session:\n%s", out)
+			}
+			got, err := os.ReadFile(argsFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "thread\nshow\n" + tc.id + "\n--json\n"; string(got) != want {
+				t.Errorf("t3 was run with %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestEveryVerbTakesAThreadIDThatIsNotAUUID(t *testing.T) {
+	threadStore(t)
+	fakeT3(t, threadJSON(olderSession, newerSession), 0)
+	model := newFakeModel(t, "About: packing.\n", 0)
+	var out, errOut bytes.Buffer
+
+	if err := resume([]string{delegatedThread}, &out, &errOut); err != nil || !strings.Contains(out.String(), newerSession) {
+		t.Errorf("resume: %v, printed %q", err, out.String())
+	}
+	if _, err := callRecap(t, subagentThread, "--model-cmd", model.path); err != nil {
+		t.Errorf("recap: %v", err)
+	}
+	if got := textsOf(listed(t, "--session", launchThread)); len(got) != 2 {
+		t.Errorf("--session listed %q, want both sessions", got)
+	}
+
+	cs := recallOverMCP(t)
+	for _, ref := range []string{delegatedThread, "[Pack](" + linkPrefix + launchThread + ")"} {
+		var shown render.Show
+		if failed := toolAnswer(t, cs, "recall_show", map[string]any{"session": ref}, &shown); failed != "" {
+			t.Fatalf("recall_show %q: %s", ref, failed)
+		}
+		if shown.Session != newerSession {
+			t.Errorf("%q: shown session %q, want %q", ref, shown.Session, newerSession)
+		}
+		var view render.Turns
+		if failed := toolAnswer(t, cs, "recall_turns", map[string]any{"session": ref}, &view); failed != "" {
+			t.Fatalf("recall_turns %q: %s", ref, failed)
+		}
+		if got := textsOf(view); len(got) != 2 {
+			t.Errorf("%q: listed %q, want both sessions", ref, got)
+		}
+	}
+}
+
+func TestAValueThatIsNotAThreadRefNeverReachesT3(t *testing.T) {
+	for name, ref := range map[string]string{
+		"nothing after thread":   "thread:",
+		"nothing after mcp":      "mcp:",
+		"unknown prefix":         "task:abc",
+		"prefix without a colon": "threadabc",
+		"a space":                "thread:a b",
+		"a slash":                "thread:a/b",
+		"a semicolon":            "thread:a;b",
+		"a substitution":         "thread:$(id)",
+		"a newline":              "thread:a\nb",
+		"not ASCII":              "thread:é",
+		"too long":               "thread:" + strings.Repeat("a", 1100),
+		"link without an id":     linkPrefix,
+		"link without an env":    "t3-thread://v2//" + threadID,
+		"link to a plain word":   linkPrefix + "nothing",
+		"link to a flag":         linkPrefix + "--all",
+		"link with a spaced env": "t3-thread://v2/env one/" + threadID,
+		"Markdown to a web page": "[x](https://example.com/thread:abc)",
+		"Markdown to a bare id":  "[x](" + subagentThread + ")",
+		"text after the link":    "[x](" + threadLink + ") please",
+		"text before the link":   "see [x](" + threadLink + ")",
+		"an unclosed angle":      "<" + threadLink,
+	} {
+		t.Run(name, func(t *testing.T) {
+			threadStore(t)
+			argsFile := fakeT3(t, threadJSON(newerSession), 0)
+
+			_, err := callShow(t, ref)
+			var coded *fperr.Error
+			if !errors.As(err, &coded) || coded.Code != fperr.NotFound || !strings.HasPrefix(coded.Msg, "no session matches") {
+				t.Errorf("err = %v, want no session matches", err)
+			}
+			if _, err := os.Stat(argsFile); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("t3 ran: %v", err)
+			}
+		})
+	}
+	// The command line reads these as flags, so only the parser sees them.
+	for _, ref := range []string{"-thread:abc", "--mcp:abc", "-" + threadID} {
+		if id, ok := parseThreadRef(ref); ok {
+			t.Errorf("parseThreadRef(%q) = %q, want it refused", ref, id)
+		}
+	}
+}
+
+func TestAThreadRefThatFailsSaysWhatT3Did(t *testing.T) {
+	refs := []string{delegatedThread, launchThread, "[x](" + threadLink + ")"}
+	t.Run("no t3", func(t *testing.T) {
+		threadStore(t)
+		for _, ref := range refs {
+			_, err := callShow(t, ref)
+			var coded *fperr.Error
+			if !errors.As(err, &coded) || coded.Code != fperr.ToolMissing || !strings.Contains(coded.Msg, "t3 is not installed") {
+				t.Errorf("%q: err = %v, want tool_missing", ref, err)
+			}
+		}
+	})
+	for name, tc := range map[string]struct {
+		stdout string
+		exit   int
+	}{"t3 fails": {"", 1}, "null thread": {`{"thread":null}`, 0}} {
+		t.Run(name, func(t *testing.T) {
+			threadStore(t)
+			fakeT3(t, tc.stdout, tc.exit)
+			for _, ref := range append(refs, threadID) {
+				_, err := callShow(t, ref)
+				var coded *fperr.Error
+				if !errors.As(err, &coded) || coded.Code != fperr.NotFound {
+					t.Fatalf("%q: err = %v, want not_found", ref, err)
+				}
+				for _, want := range []string{"another machine", "t3_thread_read"} {
+					if !strings.Contains(coded.Msg, want) {
+						t.Errorf("%q: %q does not say %q", ref, coded.Msg, want)
+					}
+				}
+			}
+		})
+	}
+}

@@ -28,17 +28,65 @@ const (
 	// t3AnswerCap and maxThreadSessions bound output recall does not control.
 	t3AnswerCap       = 8 << 20
 	maxThreadSessions = 256
+	// maxThreadID bounds what t3 is given; maxThreadRef adds room for a link's title.
+	maxThreadID  = 1024
+	maxThreadRef = 4096
+	elsewhere    = "it may be on another machine, where RuCode's t3_thread_read can read it"
 )
 
-// parseThreadRef reads a thread id or a thread link. A bare id must be a full
-// UUID, so that a session prefix is never sent to t3.
+// threadIDPrefixes start the ids RuCode builds that are not UUIDs.
+var threadIDPrefixes = []string{"thread:", "mcp:", "import:", "codex-run:", "workflow:"}
+
+// parseThreadRef reads a thread id or a link to one. An id is a full UUID or
+// has one of RuCode's prefixes, so that a session prefix is never sent to t3.
 func parseThreadRef(ref string) (string, bool) {
-	rest, link := strings.CutPrefix(ref, threadLinkPrefix)
+	if len(ref) > maxThreadRef {
+		return "", false
+	}
+	target, wrapped := unwrapLink(ref)
+	rest, link := strings.CutPrefix(target, threadLinkPrefix)
 	if !link {
-		return ref, isUUID(ref)
+		return ref, !wrapped && isThreadID(ref)
 	}
 	env, id, ok := strings.Cut(rest, "/")
-	return id, ok && env != "" && isUUID(id)
+	return id, ok && isPlain(env) && isThreadID(id)
+}
+
+// unwrapLink takes the destination out of <link>, [title](link) and
+// [title](<link>), the ways RuCode writes a link in Markdown.
+func unwrapLink(ref string) (target string, wrapped bool) {
+	target = ref
+	if i := strings.LastIndex(ref, "]("); i >= 0 && strings.HasPrefix(ref, "[") && strings.HasSuffix(ref, ")") {
+		target, wrapped = ref[i+2:len(ref)-1], true
+	}
+	if len(target) > 1 && target[0] == '<' && target[len(target)-1] == '>' {
+		return target[1 : len(target)-1], true
+	}
+	return target, wrapped
+}
+
+func isThreadID(id string) bool {
+	if isUUID(id) {
+		return true
+	}
+	return len(id) <= maxThreadID && isPlain(id) && slices.ContainsFunc(threadIDPrefixes, func(p string) bool {
+		return len(id) > len(p) && strings.HasPrefix(id, p)
+	})
+}
+
+// isPlain allows what encodeURIComponent leaves, its escapes and the colons
+// that join an id's parts. A leading "-" would read to t3 as a flag.
+func isPlain(s string) bool {
+	if s == "" || s[0] == '-' {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && strings.IndexByte("-._~!*'()%:", c) < 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func isUUID(s string) bool {
@@ -85,9 +133,9 @@ func (c *capped) Write(p []byte) (int, error) {
 //
 // A bare UUID may only be an unknown session id, and most users have no RuCode,
 // so every failure for one is not_found, and without t3 it is miss unchanged.
-// A link can only mean a thread.
+// Any other ref can only mean a thread.
 func threadSessions(ref, thread string, miss error) ([]string, error) {
-	bare := ref == thread
+	bare := isUUID(ref)
 	fail := func(code fperr.Code, why string, args ...any) error {
 		if bare {
 			code = fperr.NotFound
@@ -115,7 +163,7 @@ func threadSessions(ref, thread string, miss error) ([]string, error) {
 	case ctx.Err() != nil:
 		return nil, fail(fperr.ToolMissing, "t3 did not answer within %s; %s", t3Timeout, look)
 	case errors.As(err, new(*exec.ExitError)):
-		return nil, fail(fperr.NotFound, "thread not found, or RuCode could not be reached; %s", look)
+		return nil, fail(fperr.NotFound, "thread not found, or RuCode could not be reached; %s; %s", elsewhere, look)
 	case err != nil:
 		return nil, fail(fperr.ToolMissing, "t3 could not be run: %v", err)
 	case out.over:
@@ -132,7 +180,7 @@ func threadSessions(ref, thread string, miss error) ([]string, error) {
 	}
 	switch {
 	case answer.Thread == nil:
-		return nil, fail(fperr.NotFound, "thread not found")
+		return nil, fail(fperr.NotFound, "thread not found; %s", elsewhere)
 	case answer.Thread.SessionIDs == nil:
 		return nil, fail(fperr.ToolMissing,
 			"this RuCode is too old to list a thread's sessions (no sessionIds); update it, or pass a session id")

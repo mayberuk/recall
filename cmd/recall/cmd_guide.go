@@ -84,7 +84,7 @@ WHAT IS SEARCHED, AND WHAT IS NOT
 
 NARROWING
   --since 2w --until 3d      also 12h, 45min, 2026-08-01, 2026-08-01T09:30 (UTC)
-  --author human|assistant|agent|system     --mine is --author human
+  --author human|assistant|agent|system     --mine = human; not RuCode sends yet
   --branch <name>   --agent <name>   --session <id>   --repo <name>
 
 CONTEXT COST

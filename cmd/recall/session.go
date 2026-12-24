@@ -78,7 +78,7 @@ func resolveSession(src scan.Source, prefix string) (located, error) {
 	switch len(ids) {
 	case 0:
 		return located{}, fperr.New(fperr.NotFound,
-			"no session matches %q — pass a session id or a unique prefix of one, a RuCode thread id (full UUID) or a t3-thread:// link", prefix)
+			"no session matches %q — pass a session id or a unique prefix of one, a RuCode thread id or a t3-thread:// link", prefix)
 	case 1:
 		return located{id: ids[0], in: all[ids[0]]}, nil
 	default:

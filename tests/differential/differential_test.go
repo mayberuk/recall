@@ -88,6 +88,12 @@ var expectedDeltas = []struct {
 }{
 	{
 		name:   "guide",
+		from:   "  --author human|assistant|agent|system     --mine is --author human\n",
+		to:     "  --author human|assistant|agent|system     --mine = human; not RuCode sends yet\n",
+		reason: "--mine does not cover messages sent through RuCode, and the guide must not imply it.",
+	},
+	{
+		name:   "guide",
 		from:   "  --since 2w --until 3d      also 12h, 2026-08-01\n",
 		to:     "  --since 2w --until 3d      also 12h, 45min, 2026-08-01, 2026-08-01T09:30 (UTC)\n",
 		reason: "--since and --until take minutes and a time of day.",
