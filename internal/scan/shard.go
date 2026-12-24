@@ -24,7 +24,7 @@ type search struct {
 	// other.
 	bucket func() bucket
 
-	bufs []*buffers
+	mem memory
 
 	// searched is how much text of each block the first pass read, which is what
 	// the suggestion budget is measured in.
@@ -155,6 +155,8 @@ type shard struct {
 	scanned  int
 	sessions map[string]*sessionState
 
+	regions []region
+
 	work
 }
 
@@ -237,7 +239,7 @@ func (s *search) pass(m *matcher, res *Result) (merged, error) {
 	// saving: a worker behind it holds turns the merge would throw away.
 	var best atomic.Int64
 	best.Store(int64(need))
-	shards, err := overBlocks(s.src, &s.bufs, nil, func() *shard {
+	shards, err := overBlocks(s.src, &s.mem, nil, func() *shard {
 		return &shard{
 			m: m.fork(), need: need, hits: s.bucket(), below: s.bucket(),
 			carried: make([]bool, len(m.terms)), belowCarried: make([]bool, len(m.terms)),
@@ -293,6 +295,9 @@ func (s *search) scan(sh *shard, block int, b *buffers, best *atomic.Int64) {
 
 		if len(m.terms) == 0 {
 			sh.addText(turn.Text, s.q.CountWords)
+			if s.q.ListAll {
+				sh.hits.Add(block, turn, b.batch.At[i], hit.Match{})
+			}
 			continue
 		}
 		b.folded = fold(b.folded, turn.Text)
@@ -331,6 +336,10 @@ func (s *search) scan(sh *shard, block int, b *buffers, best *atomic.Int64) {
 		if s.q.PerTurn {
 			if match := walk.summary(); match.Count > 0 {
 				match.Terms = found
+				if turn.Tier == schema.TierInvocation {
+					sh.regions = searchRegions(turn.Text, sh.regions)
+					match.SearchOnly = onlyInside(m.spansOf(b.folded, rawBytes(turn.Text)), sh.regions)
+				}
 				into.Add(block, turn, b.batch.At[i], match)
 			}
 			continue

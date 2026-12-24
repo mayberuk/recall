@@ -231,7 +231,11 @@ func (f *folder) matched() []matched {
 func (s *Session) signal(i int) float64 {
 	rep := s.set.Rec(s.matched[i].rep)
 	author, _ := s.set.Voice(rep.Voice)
-	return Signal(int(rep.Terms), author, s.set.Rec(s.matched[i].best).Kind(), int(rep.TextLen))
+	worth := Signal(int(rep.Terms), author, s.set.Rec(s.matched[i].best).Kind(), int(rep.TextLen))
+	if rep.SearchOnly() {
+		worth *= searchWeight
+	}
+	return worth
 }
 
 func (s *Session) at(i int) Matched {

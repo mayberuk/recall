@@ -115,7 +115,7 @@ func (s *search) survey(max int) ([]TermReport, work, error) {
 	// A single-term search that found nothing proves that term is carried by no
 	// turn, so the counting pass would only re-derive a zero.
 	if len(m.terms) > 1 {
-		counts, err := overBlocks(s.src, &s.bufs, nil, func() *counted {
+		counts, err := overBlocks(s.src, &s.mem, nil, func() *counted {
 			return &counted{turns: make([]int, len(m.terms))}
 		}, func(c *counted, _ int, b *buffers) { s.count(c, b) })
 		if err != nil {
@@ -150,7 +150,7 @@ func (s *search) survey(max int) ([]TermReport, work, error) {
 	if err != nil {
 		return nil, done, err
 	}
-	parts, err := overBlocks(s.src, &s.bufs, func(i int) bool { return allowed[i].bytes > 0 && allowed[i].turns > 0 },
+	parts, err := overBlocks(s.src, &s.mem, func(i int) bool { return allowed[i].bytes > 0 && allowed[i].turns > 0 },
 		newGathered, func(g *gathered, i int, b *buffers) { s.gather(g, b, allowed[i]) })
 	if err != nil {
 		return nil, done, err
@@ -240,7 +240,7 @@ func (s *search) regather(cols []*collector) error {
 	if len(full) == 0 {
 		return nil
 	}
-	budget, b := int64(nearbyBudget), s.bufs[0]
+	budget, b := int64(nearbyBudget), s.mem.own[0]
 	return s.src.Walk(func(_, _ int, t *schema.Turn) bool {
 		if budget <= 0 {
 			return false

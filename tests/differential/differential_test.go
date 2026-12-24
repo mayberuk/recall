@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -86,6 +87,31 @@ var expectedDeltas = []struct {
 	reason   string
 }{
 	{
+		name:   "guide",
+		from:   "  --since 2w --until 3d      also 12h, 2026-08-01\n",
+		to:     "  --since 2w --until 3d      also 12h, 45min, 2026-08-01, 2026-08-01T09:30 (UTC)\n",
+		reason: "--since and --until take minutes and a time of day.",
+	},
+	{
+		name:   "guide",
+		from:   "  Any unique prefix works: recall show 5fd86b00\n",
+		to:     "  Any unique prefix, RuCode thread id or t3-thread:// link: recall show 5fd86b00\n",
+		reason: "a RuCode thread id or link names a session too.",
+	},
+	{
+		name: "guide",
+		from: "  searched with --results; tool command lines with --tools.\n",
+		to: "  searched with --results; tool command lines with --tools, where a call that\n" +
+			"  merely searched ranks lower.\n",
+		reason: "a tool call that only searched for the words now ranks below one that ran them.",
+	},
+	{
+		name:   "guide",
+		from:   "  Every answer ends with its own size and rough token count.\n",
+		to:     "",
+		reason: "dropped to keep the guide under 4 KB; every answer shows that footer itself.",
+	},
+	{
 		name: "guide",
 		from: "recall — what was said in any past Claude Code session on this machine.",
 		to:   "recall — what was said in any past session of the selected agent, on this machine.",
@@ -99,6 +125,32 @@ var expectedDeltas = []struct {
 			"  where did that session stand    recall recap [session]   (spends model tokens)\n",
 		reason: "recall recap is a new verb, and the guide's which-command table is where a caller " +
 			"looks for one before its first query.",
+	},
+	{
+		name: "guide",
+		from: "                                  recall show <session> <q>   that session, in context\n",
+		to: "                                  recall show <session> <q>   that session, in context\n" +
+			"  what did I type                 recall turns --session <id> --mine\n",
+		reason: "turns lists without a query, and the which-command table is where a caller looks.",
+	},
+	{
+		name: "guide",
+		from: "  recall turns \"why did we pick bitrise\" --all\n",
+		to:   "  recall turns --mine --since 2026-08-01T09:00 --until 2026-08-01T12:00\n",
+		reason: "a listing recipe replaces one that repeated the which-command table, because the " +
+			"guide is held under 4 KB.",
+	},
+	{
+		name:   "guide",
+		from:   "  recall find agvtool --ids | head -1 | xargs recall show\n",
+		to:     "",
+		reason: "dropped to keep the guide under 4 KB; --ids is described under MACHINE FORMS.",
+	},
+	{
+		name:   "guide",
+		from:   "  recall when codepush --brief\n",
+		to:     "",
+		reason: "dropped to keep the guide under 4 KB; when and --brief are both listed above.",
 	},
 	{
 		name: "common term, budget",
@@ -160,8 +212,8 @@ var expectedDeltas = []struct {
 			"  so they change with --all, --repo and --session. They are not corpus totals.\n",
 		to: "  Only the repo you are in, across all its checkouts. --all reaches the machine.\n" +
 			"  Every agent's sessions; --provider or RECALL_AGENT narrows to one.\n" +
-			"  Your own session and recall's own past output are excluded, because both\n" +
-			"  answer the question with itself. --include-self and --include-recall undo that.\n" +
+			"  Your own session and recall's own past output are excluded;\n" +
+			"  --include-self and --include-recall undo that.\n" +
 			"  Every narrowing but repo scope is in the ── footer; if the footer does not\n" +
 			"  mention it, it did not happen.\n" +
 			"  \"N sessions · M searched\" counts within your scope (--all, --repo,\n" +
@@ -206,6 +258,13 @@ func applyExpectedDeltas(t *testing.T, name, base string) string {
 // invariant produced by a different function (render.byteSize) and must keep
 // failing if it changes.
 var bytesOfPattern = regexp.MustCompile(`\d+\.\d (?:KB|MB)|\d+ B\b`)
+
+// footerTime is the time of day a footer's --since or --until carries. It
+// follows the clock for a relative age, so no literal delta can name it, and it
+// grows the size footer that counts it.
+var footerTime = regexp.MustCompile(`(--(?:since|until) \d{4}-\d{2}-\d{2})T\d{2}:\d{2}`)
+
+var footerSize = regexp.MustCompile(`\d+ B · ~\d+ tokens`)
 
 func normalizeDoctorSizes(s string) string {
 	return bytesOfPattern.ReplaceAllString(s, sizePlaceholder)
@@ -261,6 +320,10 @@ func TestMain(m *testing.M) {
 type battery struct {
 	name string
 	args []string
+
+	// anyOrder compares stdout's lines as a set. It is for a query whose ranking
+	// changed on purpose but whose sessions and counts must not have.
+	anyOrder bool
 
 	// dir, when set, overrides the working directory. A search's scope is the
 	// repo the process stands in, so the directory is part of the query.
@@ -332,7 +395,8 @@ func cases(p *pair) []battery {
 		// anchored path would go unexercised and a battery-wide pass would mean
 		// nothing about it.
 		{name: "term anchored past its first byte", args: []string{"find", "timeout", "--all"}},
-		{name: "term anchored past its first byte, every tier", args: []string{"find", "timeout", "--all", "--results", "--tools"}},
+		// The corpus runs `rg <words>`, and a call that only searched now ranks lower.
+		{name: "term anchored past its first byte, every tier", args: []string{"find", "timeout", "--all", "--results", "--tools", "--brief", "--limit", "100"}, anyOrder: true},
 		{name: "two anchored terms", args: []string{"find", "timeout worker", "--all", "--all-terms"}},
 		{name: "anchored term as a phrase", args: []string{"find", `"worker timeout"`, "--all"}},
 		{name: "anchored term excluded", args: []string{"find", "worker", "--all", "--not", "timeout"}},
@@ -340,7 +404,8 @@ func cases(p *pair) []battery {
 		{name: "anchored term, turns", args: []string{"turns", "timeout", "--all", "--limit", "3"}},
 
 		{name: "common term, many hits per turn", args: []string{"find", "value", "--all"}},
-		{name: "common term, every tier", args: []string{"find", "value", "--all", "--results", "--tools"}},
+		// The corpus runs `rg <words>`, and a call that only searched now ranks lower.
+		{name: "common term, every tier", args: []string{"find", "value", "--all", "--results", "--tools", "--brief", "--limit", "100"}, anyOrder: true},
 		{name: "common term, stem expanded", args: []string{"find", "values", "--all"}},
 		{name: "common term, exact so the stem does not apply", args: []string{"find", "values", "--all", "--exact"}},
 		{name: "three common terms", args: []string{"find", "value return path", "--all"}},
@@ -382,6 +447,12 @@ func cases(p *pair) []battery {
 	}
 }
 
+func sortedLines(s string) string {
+	lines := strings.Split(s, "\n")
+	slices.Sort(lines)
+	return strings.Join(lines, "\n")
+}
+
 // TestOutputIsByteIdenticalToTheBaseline is the gate every optimization passes
 // before it merges.
 func TestOutputIsByteIdenticalToTheBaseline(t *testing.T) {
@@ -398,7 +469,15 @@ func TestOutputIsByteIdenticalToTheBaseline(t *testing.T) {
 				base.stdout = normalizeDoctorSizes(base.stdout)
 				head.stdout = normalizeDoctorSizes(head.stdout)
 			}
+			if c.name == "since" || c.name == "until" {
+				head.stdout = footerTime.ReplaceAllString(head.stdout, "$1")
+				head.stdout = footerSize.ReplaceAllString(head.stdout, sizePlaceholder)
+				base.stdout = footerSize.ReplaceAllString(base.stdout, sizePlaceholder)
+			}
 			base.stdout = applyExpectedDeltas(t, c.name, base.stdout)
+			if c.anyOrder {
+				base.stdout, head.stdout = sortedLines(base.stdout), sortedLines(head.stdout)
+			}
 			if base.equal(head) {
 				return
 			}
@@ -615,6 +694,8 @@ func (p *pair) runWith(t *testing.T, binary, archive, dir string, args []string,
 		"NO_COLOR=1",
 		"TERM=dumb",
 		"COLUMNS=100",
+		// The baseline prints an age's footer date in local time, this tree in UTC.
+		"TZ=UTC",
 		// Pinned rather than left to the ambient environment: running this suite
 		// from inside a Codex or Cursor session would otherwise leak that agent
 		// identity into the head binary alone, which the baseline predates and
@@ -802,7 +883,7 @@ func build() (*pair, string, error) {
 		cmd.Env = append(os.Environ(),
 			"HOME="+p.home, "RECALL_HOME="+w.archive,
 			"XDG_DATA_HOME=", "CLAUDE_PROJECTS_DIR=", "CODEX_HOME=", "CLAUDE_CODE_SESSION_ID=", "NO_COLOR=1",
-			"RECALL_AGENT=claude-code")
+			"RECALL_AGENT=claude-code", "TZ=UTC")
 		// Exit 1 is a clean miss, which is the expected answer here.
 		if out, err := cmd.CombinedOutput(); err != nil {
 			if exit, isExit := err.(*exec.ExitError); !isExit || exit.ExitCode() != 1 {

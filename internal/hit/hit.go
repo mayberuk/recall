@@ -52,6 +52,8 @@ const (
 	// the packed form: not a canonical uuid, not a UTC stamp in milliseconds.
 	namedID    = 1 << 2
 	namedStamp = 1 << 3
+
+	searchOnly = 1 << 4
 )
 
 var kinds = [...]schema.MatchKind{schema.MatchInside, schema.MatchPrefix, schema.MatchWord}
@@ -63,6 +65,10 @@ func (r *Record) Kind() schema.MatchKind { return kinds[r.flags&kindBits] }
 func (r *Record) SetKind(k schema.MatchKind) {
 	r.flags = r.flags&^kindBits | uint8(max(slices.Index(kinds[:], k), 0))
 }
+
+// SearchOnly reports a tool call whose every match is something it searched
+// for rather than ran.
+func (r *Record) SearchOnly() bool { return r.flags&searchOnly != 0 }
 
 // Matches is how many matches the record stands for.
 func (r *Record) Matches() int { return max(int(r.Count), 1) }
@@ -91,6 +97,7 @@ type Match struct {
 	Kind           schema.MatchKind
 	Terms          int
 	Count, First   int
+	SearchOnly     bool
 }
 
 // Ref names a record in its set.

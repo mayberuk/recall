@@ -209,14 +209,14 @@ func TestElsewhereGroupsHitsByRepoAndExcludesTheScopedOne(t *testing.T) {
 }
 
 func TestShellArgQuotesOnlyWhatNeedsIt(t *testing.T) {
-	if got := shellArg("agvtool"); got != "agvtool" {
-		t.Errorf("shellArg(plain word) = %q, want it unchanged", got)
+	if got := render.ShellArg("agvtool"); got != "agvtool" {
+		t.Errorf("render.ShellArg(plain word) = %q, want it unchanged", got)
 	}
-	if got := shellArg("build number"); got != "'build number'" {
-		t.Errorf("shellArg(with a space) = %q, want %q", got, "'build number'")
+	if got := render.ShellArg("build number"); got != "'build number'" {
+		t.Errorf("render.ShellArg(with a space) = %q, want %q", got, "'build number'")
 	}
-	if got := shellArg("it's broken"); got != `'it'\''s broken'` {
-		t.Errorf("shellArg(with a quote) = %q, want the escaped form", got)
+	if got := render.ShellArg("it's broken"); got != `'it'\''s broken'` {
+		t.Errorf("render.ShellArg(with a quote) = %q, want the escaped form", got)
 	}
 }
 

@@ -22,6 +22,7 @@ WHICH COMMAND
   which session was that          recall find <query>
   what did we conclude            recall turns <query>        the passages themselves
                                   recall show <session> <q>   that session, in context
+  what did I type                 recall turns --session <id> --mine
   when did this come up           recall when <query>
   where did that session stand    recall recap [session]   (spends model tokens)
   have I hit this before          recall find <query> --all
@@ -47,18 +48,19 @@ HOW A QUERY IS READ
 
 WHAT IS SEARCHED, AND WHAT IS NOT
   Conversation only, by default. Tool output is 58% of the store and is only
-  searched with --results; tool command lines with --tools.
+  searched with --results; tool command lines with --tools, where a call that
+  merely searched ranks lower.
   Only the repo you are in, across all its checkouts. --all reaches the machine.
   Every agent's sessions; --provider or RECALL_AGENT narrows to one.
-  Your own session and recall's own past output are excluded, because both
-  answer the question with itself. --include-self and --include-recall undo that.
+  Your own session and recall's own past output are excluded;
+  --include-self and --include-recall undo that.
   Every narrowing but repo scope is in the ── footer; if the footer does not
   mention it, it did not happen.
   "N sessions · M searched" counts within your scope (--all, --repo,
   --session), not the whole corpus.
 
 NARROWING
-  --since 2w --until 3d      also 12h, 2026-08-01
+  --since 2w --until 3d      also 12h, 45min, 2026-08-01, 2026-08-01T09:30 (UTC)
   --author human|assistant|agent|system|unknown     --mine is --author human
   unknown: sender not recorded (RuCode). --mine leaves it out and says so.
   --branch <name>   --agent <name>   --session <id>   --repo <name>
@@ -69,7 +71,6 @@ CONTEXT COST
   --limit N          sessions shown (default 10)
   --budget 2000      shape the answer down to roughly that many tokens
   --max-bytes N      refuse above N bytes (default 65536)
-  Every answer ends with its own size and rough token count.
 
 MACHINE FORMS
   --json             one object: everything the text form shows, and more
@@ -77,7 +78,7 @@ MACHINE FORMS
   --ids              session ids only, one per line
 
 SESSION IDS
-  Any unique prefix works: recall show 5fd86b00
+  Any unique prefix, RuCode thread id or t3-thread:// link: recall show 5fd86b00
   recall turns stamps each passage session:uuid, and recall show <session>
   --turn <uuid> jumps straight back to it.
   show quotes turns whole, so one window can be tens of kilobytes: --chars N
@@ -92,9 +93,7 @@ EXIT CODES
 
 RECIPES
   recall find "build number" --since 2w --not testbuild --author assistant
-  recall turns "why did we pick bitrise" --all
-  recall find agvtool --ids | head -1 | xargs recall show
-  recall when codepush --brief
+  recall turns --mine --since 2026-08-01T09:00 --until 2026-08-01T12:00
 ```
 
 ## `recall find`: which session talked about this

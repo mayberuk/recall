@@ -35,8 +35,8 @@ type mender struct {
 	err error
 }
 
-// oldMagic heads a file of the format before this one, which framed turns
-// differently.
+// oldMagic heads a file of the format before this one: the same turns, right
+// after it, with no block table.
 const oldMagic = "recall-turns-2\n"
 
 // mendWindow is how much of the file is read at a time. A turn longer than that
@@ -44,12 +44,11 @@ const oldMagic = "recall-turns-2\n"
 const mendWindow = 256 << 10
 
 // mender starts at the top of the file, not where the block table ends: a table
-// with its count damaged can read on into the first turn and still look right. A
-// file in an earlier format holds nothing it can read.
+// with its count damaged can read on into the first turn and still look right.
 func (fr *framed) mender() *mender {
 	m := &mender{r: fr.file, size: fr.size, head: int64(len(fr.head))}
 	if m.have(int64(len(oldMagic))) && string(m.buf[:len(oldMagic)]) == oldMagic {
-		m.size = 0
+		m.head = int64(len(oldMagic))
 	}
 	return m
 }
@@ -59,13 +58,14 @@ func (fr *framed) mender() *mender {
 func (fr *framed) salvage() (in stream, sound bool, err error) {
 	r := fr.reader()
 	var e entry
-	for ok := true; ok; {
-		_, ok = r.next(&e)
+	garbled := false
+	for _, ok := r.next(&e); ok; _, ok = r.next(&e) {
+		garbled = garbled || !printable(e.Session) || !printable(e.UUID) || !printable(e.TS)
 	}
 	if r.err != nil {
 		return nil, false, r.err
 	}
-	sound = fr.file == nil || (fr.framed && !r.bad)
+	sound = fr.file == nil || (fr.framed && !r.bad && !garbled)
 	return fr.turns(!sound), sound, nil
 }
 
@@ -108,9 +108,11 @@ func (m *mender) next(e *entry) ([]byte, bool) {
 	return nil, false
 }
 
-// slide drops what has been read once there is a window's worth of it.
+// slide drops what has been read once it is half of what is held. Going by the
+// window alone would copy the rest of a long buffer over and over: a damaged
+// length can make it as long as the file.
 func (m *mender) slide() {
-	if m.at < mendWindow {
+	if m.at < max(mendWindow, len(m.buf)/2) {
 		return
 	}
 	m.buf = m.buf[:copy(m.buf, m.buf[m.at:])]
@@ -170,11 +172,11 @@ func (m *mender) have(n int64) bool {
 // Text read as lengths frames into nonsense, so the short fields have to look
 // right before the long one is believed. One found by searching must carry ids
 // made of what ids are made of, or the length before one passes for part of it,
-// and a tier this build knows. One that is due may carry another tier, if it is a
-// word and the time beside it is one: nonsense has the lengths of printable
-// characters, 32 and up, or lands on another field.
+// a time that is one, and a tier and an author this build knows. One that is due
+// may carry another tier, if it is a word and the time beside it is one: nonsense
+// has the lengths of printable characters, 32 and up, or lands on another field.
 func (m *mender) turn(p int, due bool) (end, past int, ok bool) {
-	const tier, fields = 3, 10
+	const tier, author, fields = 3, 4, 10
 	var short [tier][]byte
 	for i := range fields + 1 {
 		m.have(min(int64(p)+binary.MaxVarintLen64, m.size-m.off))
@@ -210,10 +212,23 @@ func (m *mender) turn(p int, due bool) (end, past int, ok bool) {
 					return 0, 0, false
 				}
 			}
+			if !due && !dated(string(short[tier-1])) {
+				return 0, 0, false
+			}
+		case i == author:
+			if !due && !slices.Contains(authors, schema.Author(field)) {
+				return 0, 0, false
+			}
 		}
 	}
 	return p, past, true
 }
+
+var authors = []schema.Author{
+	schema.AuthorHuman, schema.AuthorAssistant, schema.AuthorAgent, schema.AuthorSystem, schema.AuthorUnknown,
+}
+
+func printable(s string) bool { return !strings.ContainsFunc(s, unicode.IsControl) }
 
 // plain is whether b could be a session, a uuid or a time.
 func plain(b []byte) bool {

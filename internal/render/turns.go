@@ -46,6 +46,10 @@ type Turns struct {
 	Elsewhere []Elsewhere `json:"elsewhere,omitempty"`
 	Terms     []Term      `json:"terms,omitempty"`
 	Coverage  Coverage    `json:"coverage"`
+	// Listing marks turns listed in time order, with no query; Skip is how many
+	// came before this page.
+	Listing bool `json:"listing,omitempty"`
+	Skip    int  `json:"skip,omitempty"`
 	// pal is unexported so encoding/json cannot reach it: colour is
 	// structurally unable to arrive in --json or --format jsonl.
 	pal style.Palette
@@ -57,6 +61,9 @@ func (t Turns) WithPalette(p style.Palette) Turns { t.pal = p; return t }
 
 // Text is the human form: a header per passage, then its words.
 func (t Turns) Text() []byte {
+	if t.Listing {
+		return t.listingText()
+	}
 	var b strings.Builder
 	if len(t.Passages) == 0 {
 		where := "on this machine"
@@ -74,6 +81,30 @@ func (t Turns) Text() []byte {
 		len(t.Passages), t.Matched, plural(t.Matched, "turn", "turns"), quote(t.Query))
 	for _, psg := range t.Passages {
 		psg.write(&b, t.pal)
+	}
+	writeLines(&b, t.Coverage.Lines(), t.pal)
+	return []byte(b.String())
+}
+
+func (t Turns) listingText() []byte {
+	var b strings.Builder
+	switch {
+	case len(t.Passages) > 0:
+		fmt.Fprintf(&b, "turns %d–%d of %d, oldest first\n", t.Skip+1, t.Skip+len(t.Passages), t.Matched)
+		for _, p := range t.Passages {
+			p.write(&b, t.pal)
+		}
+	case t.Matched > 0:
+		fmt.Fprintf(&b, "no turns past --skip %d; %d match\n", t.Skip, t.Matched)
+	default:
+		where := "on this machine"
+		if !t.Scope.All && t.Scope.Repo != "" {
+			where = "in " + t.Scope.Repo
+		}
+		fmt.Fprintf(&b, "no turns to list %s\n", where)
+		for _, e := range t.Elsewhere {
+			fmt.Fprintf(&b, "  %s has %d in %d %s — add --all\n", e.Repo, e.Hits, e.Sessions, plural(e.Sessions, "session", "sessions"))
+		}
 	}
 	writeLines(&b, t.Coverage.Lines(), t.pal)
 	return []byte(b.String())

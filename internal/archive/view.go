@@ -298,6 +298,12 @@ func (b *Blocks) Len() int { return len(b.segs) }
 // them, which is so when several stores are read as one. Walk gives that order.
 func (b *Blocks) Interleaved() bool { return b.v.stores > 1 }
 
+// Size is how many bytes block i takes up in its files.
+func (b *Blocks) Size(i int) int64 {
+	seg := &b.segs[i]
+	return seg.base.end - seg.base.off + seg.tail.end - seg.tail.off
+}
+
 // Read fills dst with block i's turns. A damaged block of a store the group can
 // do without reads as empty.
 func (b *Blocks) Read(i int, dst *schema.Batch) error {

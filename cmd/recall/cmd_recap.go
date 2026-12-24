@@ -210,12 +210,12 @@ func recapSession(cmd *recapCmd, words []string) (id string, turns []schema.Turn
 		}
 		defer c.close()
 		defer finishIfFailed(c, &err)
-		found, err := resolveSession(c.src, words[0])
+		found, err := c.lookupSession(words[0])
 		if err != nil {
 			return "", nil, "", nil, err
 		}
 		turns, err = recapTurns(c.src, found.id, found.holds)
-		return found.id, turns, "", c, err
+		return found.id, turns, c.threadNote, c, err
 	}
 	scope := scopeOf(&searchFlags{SearchFlags: SearchFlags{All: cmd.all, Repo: cmd.repo}})
 	if c, err = openCorpus(cmd.noUpdate, tiers, &scope); err != nil {

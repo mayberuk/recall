@@ -16,6 +16,9 @@ type Source interface {
 	// Len is how many blocks there are.
 	Len() int
 
+	// Size is how many bytes reading block i takes room for, 0 when it takes none.
+	Size(i int) int64
+
 	// Read fills dst with block i's turns, which hold until dst is next filled.
 	Read(i int, dst *schema.Batch) error
 
@@ -56,6 +59,8 @@ func rangeFloor(env string, dflt int) int {
 
 func (s slice) Len() int { return (len(s) + minShardTurns - 1) / minShardTurns }
 
+func (s slice) Size(int) int64 { return 0 }
+
 func (s slice) Read(i int, dst *schema.Batch) error {
 	lo := i * minShardTurns
 	dst.Turns = s[lo:min(lo+minShardTurns, len(s))]
@@ -85,10 +90,35 @@ const maxWorkers = 12
 
 func workersFor(blocks int) int { return min(runtime.GOMAXPROCS(0), maxWorkers, blocks) }
 
-// buffers is one worker's reusable memory.
+// largeBlock is the size past which blocks are read one at a time, into memory
+// the workers share. A block holds whole turns, so a long message makes a long
+// block, and every worker would otherwise keep room for the longest it had met:
+// over an archive with messages of 5.8 MB, twelve of them held 135 MB.
+const largeBlock = 1 << 20
+
+// buffers is what reading and folding one block takes, to be used again.
 type buffers struct {
 	batch  schema.Batch
 	folded []byte
+}
+
+// memory is what passes over a corpus reuse: a set of buffers for each worker,
+// and one for the large blocks.
+type memory struct {
+	own []*buffers
+
+	mu    sync.Mutex
+	large buffers
+}
+
+// lend calls use with the buffers for a block of the given size.
+func (m *memory) lend(w int, size int64, use func(b *buffers) error) error {
+	if size <= largeBlock {
+		return use(m.own[w])
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return use(&m.large)
 }
 
 // Over reads the blocks pick accepts, or all of them, on several goroutines, and
@@ -98,17 +128,16 @@ type buffers struct {
 // Which worker reads which block is a matter of scheduling, so visit may keep
 // only what does not depend on it: sums, or results labelled with their block.
 func Over[T any](src Source, pick func(i int) bool, start func() T, visit func(w T, i int, turns []schema.Turn)) ([]T, error) {
-	var bufs []*buffers
-	return overBlocks(src, &bufs, pick, start, func(w T, i int, b *buffers) { visit(w, i, b.batch.Turns) })
+	return overBlocks(src, &memory{}, pick, start, func(w T, i int, b *buffers) { visit(w, i, b.batch.Turns) })
 }
 
-// overBlocks is Over with each worker's memory in the caller's hands, so that
-// one pass after another can use the same.
-func overBlocks[T any](src Source, bufs *[]*buffers, pick func(i int) bool, start func() T, visit func(w T, i int, b *buffers)) ([]T, error) {
+// overBlocks is Over with the workers' memory in the caller's hands, so that one
+// pass after another can use the same.
+func overBlocks[T any](src Source, mem *memory, pick func(i int) bool, start func() T, visit func(w T, i int, b *buffers)) ([]T, error) {
 	n := src.Len()
 	workers := workersFor(n)
-	for len(*bufs) < workers {
-		*bufs = append(*bufs, &buffers{})
+	for len(mem.own) < workers {
+		mem.own = append(mem.own, &buffers{})
 	}
 	out := make([]T, workers)
 	for w := range out {
@@ -118,7 +147,6 @@ func overBlocks[T any](src Source, bufs *[]*buffers, pick func(i int) bool, star
 	var fail failure
 	fail.before.Store(int64(n))
 	work := func(w int) {
-		b := (*bufs)[w]
 		for {
 			i := int(next.Add(1)) - 1
 			if i >= int(fail.before.Load()) {
@@ -127,11 +155,17 @@ func overBlocks[T any](src Source, bufs *[]*buffers, pick func(i int) bool, star
 			if pick != nil && !pick(i) {
 				continue
 			}
-			if err := src.Read(i, &b.batch); err != nil {
+			err := mem.lend(w, src.Size(i), func(b *buffers) error {
+				if err := src.Read(i, &b.batch); err != nil {
+					return err
+				}
+				visit(out[w], i, b)
+				return nil
+			})
+			if err != nil {
 				fail.at(i, err)
 				return
 			}
-			visit(out[w], i, b)
 		}
 	}
 	// A corpus of one block runs on the caller's goroutine and pays for none of

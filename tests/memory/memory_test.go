@@ -74,8 +74,12 @@ type archive struct {
 	transcript     string
 }
 
+// longMessage is the length of a message in one session out of four. Real ones
+// reach 5.8 MB, and room for one on every worker is over searchLimit.
+const longMessage = 8 * mb
+
 // generate writes transcripts whose text is half conversation and half tool
-// output, in sessions of 4 MB.
+// output, in sessions of 4 MB, some with a long message on top.
 func generate(t *testing.T, text int) archive {
 	t.Helper()
 	dir := t.TempDir()
@@ -112,6 +116,16 @@ func generate(t *testing.T, text int) archive {
 			_, _ = w.WriteString(line(a.session, turn, "assistant", fmt.Sprintf(`{"type":"text","text":%q}`, said)))
 			_, _ = w.WriteString(line(a.session, turn+1, "user", fmt.Sprintf(`{"type":"tool_result","content":%q}`, words(perTurn))))
 			turn += 2
+		}
+		if s%4 == 0 {
+			// In pieces: whatever this process holds counts towards every reading.
+			before, after, _ := strings.Cut(line(a.session, turn, "assistant", `{"type":"text","text":"|"}`), "|")
+			_, _ = w.WriteString(before)
+			for range longMessage / perTurn {
+				_, _ = w.WriteString(words(perTurn))
+			}
+			_, _ = w.WriteString(after)
+			turn++
 		}
 		if err := errors.Join(w.Flush(), f.Close()); err != nil {
 			t.Fatal(err)

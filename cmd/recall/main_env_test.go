@@ -18,8 +18,10 @@ const isolatedEnv = "RECALL_TEST_ISOLATED"
 var testStores, callerHome string
 
 // No test may read a real session store or write the real archive, so each place
-// one is looked for points into a throwaway folder, HOME last among them.
+// one is looked for points into a throwaway folder, HOME last among them. No
+// test finds the host's t3 either: one that needs a t3 installs a fake.
 func TestMain(m *testing.M) {
+	findT3 = func() (string, bool) { return "", false }
 	// A child of this binary inherits the environment its test chose.
 	if os.Getenv(isolatedEnv) != "" {
 		os.Exit(m.Run())

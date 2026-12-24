@@ -8,6 +8,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`recall turns` with no query lists turns in time order**, oldest first, filtered by `--session`,
+  `--since`, `--until`, `--mine` and the other narrowing flags, with `--skip` for the next page.
+  `--mine` leaves out messages sent through RuCode, whose sender is not recorded. MCP
+  `recall_turns` no longer requires `query`.
+- **A RuCode thread id or `t3-thread://` link works wherever a session id does**: `show`, `recap`,
+  `resume`, `--session` and the MCP equivalents. Ids starting `thread:`, `mcp:`, `import:`,
+  `codex-run:` or `workflow:` and `[title](t3-thread://…)` links count too. `--session` matches all the thread's sessions; the
+  others use the newest archived one and name the rest. It asks `t3 thread show`, and needs a RuCode
+  release that reports `sessionIds`.
+- **The command you ran ranks above searches for it.** With `--tools`, a tool call whose every
+  match sits inside a search (`rg`, `grep`, `git log -S`, `find -name`, `recall`, the Grep and Glob
+  tools and the like) ranks lower. Nothing is hidden and no count changes.
+- **`--since` and `--until` take a time of day** (`2026-08-01T09:30`, UTC) and ages in minutes
+  (`45min`).
 - **`recall mcp serve --tools find,turns,show`** offers only the tools it names.
 - **Messages sent while an agent is working are kept.** Claude Code records them apart from the
   rest of the conversation, and recall skipped them.
@@ -26,6 +40,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **The footer prints the date of a `--since` or `--until` age in UTC**, no longer in local time.
 - **Every agent is searched by default.** With no `--provider` and no `RECALL_AGENT`, or either set
   to `auto`, a command reads every agent that has sessions on the machine, not only the one asking.
   When it read more than one, each result names its agent (`provider` in JSON), and a narrowed
@@ -44,7 +59,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   memory; now a pass reads 256 KB blocks into buffers it reuses, keeps 80 bytes for each matching
   turn, and reads back the text of only the turns it prints. Answers are unchanged, byte for byte,
   but for the count corrected below and, in a search over several agents, hits that tie: those now
-  come agent by agent.
+  come agent by agent. A turn longer than a block makes that block longer, so those over 1 MB are
+  read one at a time into one set of buffers, not one for each core: a search of sessions with an
+  8 MB message in one of every four peaks at 31 MB.
   Peak memory, 1.5.0 against this:
 
   | | 1.4 GB archive | 5.3 GB archive |
@@ -73,9 +90,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and one damaged spot could leave made-up turns behind it. `recall doctor` now goes by the turns
   themselves: it keeps each one the damage did not touch. An ordinary update that meets damage in a
   tier it has to rewrite stops and says so, where it used to drop the turns past it.
+  A turn that only looks like one, in the bytes damage left behind, is told apart by its author and
+  time as well as its ids, and a long damaged stretch no longer makes the repair slow: 0.7 s for a
+  510 MB file with one.
+- **An archive written by 1.0.0 keeps its turns.** Its files hold the same turns without a block
+  table. They are now read and rewritten in the current format, where they were taken for damage and
+  rebuilt from the transcripts still on disk.
 
 ### Fixed
 
+- **A suggested command survives the shell.** A query or flag value holding `;`, `&`, `|`,
+  parentheses, a glob or a newline is now quoted.
 - **A build of a store with one very long transcript no longer holds every other one in memory
   while it waits.**
 - **Skipped turns are counted once.** A search that found nothing, or not everything, reads the
