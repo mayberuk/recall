@@ -87,7 +87,8 @@ With no query, `turns` lists the matching turns in time order, oldest first. Giv
 `--session`, `--since` or `--until`; `--mine`, `--author`, `--branch`, `--agent`, `--tools`,
 `--results`, `--limit` and `--chars` apply as usual. When more turns remain, the footer prints the
 command for the next page (`--skip N`). Over MCP, leave `query` out of `recall_turns` and pass
-`skip`.
+`skip`. Each page is read from the archive as it is at that moment, so turns archived in between can
+shift the next page.
 
 ```
 recall turns --session 5fd86b00 --mine

@@ -497,3 +497,20 @@ func TestAThreadRefThatFailsSaysWhatT3Did(t *testing.T) {
 		})
 	}
 }
+
+func TestShowOpensTheNewestSessionOfAThreadWithHundredsOfThem(t *testing.T) {
+	threadStore(t)
+	var ids []string
+	for i := range 299 {
+		ids = append(ids, fmt.Sprintf("00000000-0000-4000-8000-%012d", i))
+	}
+	fakeT3(t, threadJSON(append(ids, newerSession)...), 0)
+
+	out, err := callShow(t, threadID)
+	if err != nil {
+		t.Fatalf("show: %v", err)
+	}
+	if !strings.Contains(out, "newer ask: pack the vans") {
+		t.Errorf("show did not open the newest session:\n%s", out)
+	}
+}

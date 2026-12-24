@@ -62,7 +62,7 @@ func (c *turnsCmd) list(out io.Writer, nextPage func(skip int) string) error {
 	pal := g.Palette(out)
 	build := func(limit, chars int, shaped bool) ([]byte, error) {
 		from := min(c.skip, len(refs))
-		page := refs[from:min(from+limit, len(refs))]
+		page := refs[from : from+min(limit, len(refs)-from)]
 		view.Passages = view.Passages[:0]
 		for _, ref := range page {
 			r := set.Rec(ref)
@@ -97,7 +97,7 @@ func inTimeOrder(set *hit.Set) []hit.Ref {
 	type turn struct {
 		session uint32
 		id      hit.ID
-		tier    schema.Tier
+		voice   uint32
 		at      time.Time
 		text    uint64
 		textLen uint32
@@ -111,7 +111,7 @@ func inTimeOrder(set *hit.Set) []hit.Ref {
 	refs := make([]hit.Ref, 0, set.Len())
 	set.Each(func(ref hit.Ref, r *hit.Record) {
 		at, _ := set.Time(r)
-		key := turn{r.Session, r.ID(), tierOf(r), at, r.Text, r.TextLen}
+		key := turn{r.Session, r.ID(), r.Voice, at, r.Text, r.TextLen}
 		h := maphash.Comparable(seed, key)
 		if _, met := seen[h]; !met {
 			seen[h] = struct{}{}

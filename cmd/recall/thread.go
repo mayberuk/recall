@@ -25,9 +25,8 @@ import (
 const (
 	threadLinkPrefix = "t3-thread://v2/"
 	t3Timeout        = 5 * time.Second
-	// t3AnswerCap and maxThreadSessions bound output recall does not control.
-	t3AnswerCap       = 8 << 20
-	maxThreadSessions = 256
+	// t3AnswerCap bounds output recall does not control.
+	t3AnswerCap = 8 << 20
 	// maxThreadID bounds what t3 is given; maxThreadRef adds room for a link's title.
 	maxThreadID  = 1024
 	maxThreadRef = 4096
@@ -186,12 +185,11 @@ func threadSessions(ref, thread string, miss error) ([]string, error) {
 			"this RuCode is too old to list a thread's sessions (no sessionIds); update it, or pass a session id")
 	}
 	var ids []string
+	seen := map[string]bool{}
 	for _, id := range *answer.Thread.SessionIDs {
-		if isUUID(id) && !slices.Contains(ids, id) {
+		if isUUID(id) && !seen[id] {
+			seen[id] = true
 			ids = append(ids, id)
-		}
-		if len(ids) == maxThreadSessions {
-			break
 		}
 	}
 	if len(ids) == 0 {
@@ -288,7 +286,11 @@ func lookupThread(src scan.Source, ref string, notFound error) (thread, error) {
 	if err != nil {
 		return thread{}, err
 	}
-	all, err := locate(src, func(session string) bool { return slices.Contains(ids, session) })
+	wanted := make(map[string]bool, len(ids))
+	for _, session := range ids {
+		wanted[session] = true
+	}
+	all, err := locate(src, func(session string) bool { return wanted[session] })
 	if err != nil {
 		return thread{}, err
 	}

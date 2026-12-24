@@ -60,7 +60,7 @@ func turns(args []string, out io.Writer) error { return turnsPaged(args, out, ni
 
 // turnsPaged is turns with the caller's own wording for a listing's next page;
 // nil names the CLI command.
-func turnsPaged(args []string, out io.Writer, nextPage func(skip int) string) error {
+func turnsPaged(args []string, out io.Writer, nextPage func(c *turnsCmd, skip int) string) error {
 	c := newTurnsCmd()
 	g, f := c.g, c.f
 	words, err := parseArgs(c.fs, args)
@@ -82,9 +82,9 @@ func turnsPaged(args []string, out io.Writer, nextPage func(skip int) string) er
 	q := strings.TrimSpace(strings.Join(words, " "))
 	if q == "" {
 		if nextPage == nil {
-			nextPage = c.nextCommand
+			nextPage = (*turnsCmd).nextCommand
 		}
-		return c.list(out, nextPage)
+		return c.list(out, func(skip int) string { return nextPage(c, skip) })
 	}
 	if c.skip > 0 {
 		return fperr.New(fperr.ArgError, "--skip pages a listing without a query; with one, raise --limit")

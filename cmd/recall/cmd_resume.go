@@ -65,7 +65,7 @@ func resume(args []string, out, errw io.Writer) error {
 	if err != nil {
 		return err
 	}
-	view, err := resumeView(c.src, found.id)
+	view, err := resumeView(c.src, found)
 	if err != nil {
 		return err
 	}
@@ -102,11 +102,7 @@ func oneLineSafe(r render.Resume) error {
 	return nil
 }
 
-func resumeView(src scan.Source, prefix string) (render.Resume, error) {
-	found, err := resolveSession(src, prefix)
-	if err != nil {
-		return render.Resume{}, err
-	}
+func resumeView(src scan.Source, found located) (render.Resume, error) {
 	id := found.id
 	session, err := sessionTurns(src, id, found.holds)
 	if err != nil {

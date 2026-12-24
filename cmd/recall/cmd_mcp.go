@@ -360,10 +360,22 @@ func (s *verbSearcher) Turns(_ context.Context, a mcp.TurnsArgs) (render.Turns, 
 		if a.Skip != 0 {
 			argv = append(argv, "--skip", strconv.Itoa(a.Skip))
 		}
-		return turnsPaged(append(argv, a.Query), out, func(skip int) string {
-			return fmt.Sprintf("next page: skip %d", skip)
-		})
+		return turnsPaged(append(argv, a.Query), out, nextSkip)
 	})
+}
+
+// nextSkip is nextCommand for a tool caller: the arguments to change.
+func nextSkip(c *turnsCmd, skip int) string {
+	note := fmt.Sprintf("next page: skip %d", skip)
+	for _, b := range []struct {
+		name, given string
+		at          time.Time
+	}{{"since", c.f.Since, c.f.filter.since}, {"until", c.f.Until, c.f.filter.until}} {
+		if at := pinned(b.given, b.at); at != b.given {
+			note += fmt.Sprintf(", %s %s in place of %s", b.name, at, b.given)
+		}
+	}
+	return note
 }
 
 func (s *verbSearcher) When(_ context.Context, a mcp.WhenArgs) (render.When, error) {

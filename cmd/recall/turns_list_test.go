@@ -6,14 +6,17 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mayberuk/recall/internal/fperr"
 	"github.com/mayberuk/recall/internal/mcp"
 	"github.com/mayberuk/recall/internal/render"
+	"github.com/mayberuk/recall/internal/schema"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -337,5 +340,95 @@ func TestAListingOfRecordsThatCarryNoIDDropsOnlyCopies(t *testing.T) {
 	want := []string{"ask without an id: one", "ask without an id: one", "ask without an id: two"}
 	if !slices.Equal(got, want) {
 		t.Errorf("listed %q, want %q", got, want)
+	}
+}
+
+func TestAListingLimitAsLargeAsItCanBeStillSkips(t *testing.T) {
+	listStore(t)
+
+	view := listed(t, "--session", listSession, "--skip", "1", "--limit", "9223372036854775807")
+
+	want := []string{"sorting them now", "second ask: weigh the crates", "third ask: label the bins"}
+	if got := textsOf(view); !slices.Equal(got, want) {
+		t.Errorf("listed %q, want %q", got, want)
+	}
+}
+
+func TestAListingKeepsTwoAuthorsOfTheSameTextAtTheSameTime(t *testing.T) {
+	root := transcripts(t)
+	const at = "2026-08-01T09:00:00.000Z"
+	writeSession(t, root, listSession, written{at, "you", "ship it"}, written{at, "reply", "ship it"})
+	path := filepath.Join(root, "-scratch-project", listSession+".jsonl")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = regexp.MustCompile(`"uuid":"[^"]*",?`).ReplaceAll(b, nil)
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	view := listed(t, "--session", listSession)
+
+	authors := []schema.Author{}
+	for _, p := range view.Passages {
+		authors = append(authors, p.Author)
+	}
+	slices.Sort(authors)
+	if want := []schema.Author{schema.AuthorAssistant, schema.AuthorHuman}; !slices.Equal(authors, want) {
+		t.Errorf("listed authors %q, want %q", authors, want)
+	}
+}
+
+func TestFollowingTheMCPNextPageNoteUnderARelativeSinceMissesNoTurn(t *testing.T) {
+	root := transcripts(t)
+	ago := func(d time.Duration) string { return time.Now().Add(-d).UTC().Format("2006-01-02T15:04:05.000Z") }
+	writeSession(t, root, listSession,
+		written{ago(57 * time.Second), "you", "first ask: sort the parcels"},
+		written{ago(30 * time.Second), "you", "second ask: weigh the crates"},
+		written{ago(20 * time.Second), "you", "third ask: label the bins"},
+	)
+	cs := recallOverMCP(t)
+	page := func(args map[string]any) (texts []string, next string) {
+		var view render.Turns
+		if failed := toolAnswer(t, cs, "recall_turns", args, &view); failed != "" {
+			t.Fatalf("recall_turns %v: %s", args, failed)
+		}
+		for _, n := range view.Coverage.Notes {
+			if strings.HasPrefix(n, "next page: ") {
+				next = n
+			}
+		}
+		return textsOf(view), next
+	}
+	args := map[string]any{"since": "1min", "until": "0min", "limit": 1}
+
+	got, next := page(args)
+	// The first turn is now more than a minute old.
+	time.Sleep(4 * time.Second)
+	for range 3 {
+		if next == "" {
+			break
+		}
+		skip := regexp.MustCompile(`skip (\d+)`).FindStringSubmatch(next)
+		if skip == nil {
+			t.Fatalf("note %q names no skip", next)
+		}
+		args["skip"], _ = strconv.Atoi(skip[1])
+		for _, m := range regexp.MustCompile(`(since|until) (\S+Z) in place of`).FindAllStringSubmatch(next, -1) {
+			args[m[1]] = m[2]
+		}
+		var more []string
+		more, next = page(args)
+		got = append(got, more...)
+	}
+
+	want := []string{"first ask: sort the parcels", "second ask: weigh the crates", "third ask: label the bins"}
+	if !slices.Equal(got, want) {
+		t.Errorf("the pages held %q, want %q", got, want)
+	}
+
+	if _, next := page(map[string]any{"since": "2026-08-01", "limit": 1}); next != "next page: skip 1" {
+		t.Errorf("an absolute since gave the note %q, want only the skip", next)
 	}
 }
