@@ -294,11 +294,12 @@ more context than re-deriving it.
 |---|---|---|
 | Claude Code | `~/.claude/projects` | read |
 | Codex CLI | `~/.codex/sessions` (`$CODEX_HOME`) | read |
-| Gemini CLI, Cursor | not read | detected, falls back to Claude Code and says so |
+| Gemini CLI, Cursor | not read | |
 
-`--provider auto` (the default) detects who is asking; a name pins one; `all` searches every
-registered agent at once. Naming an agent this build cannot read is refused outright rather than
-answered from a corpus that isn't theirs.
+Every agent with sessions on the machine is searched by default, and results name theirs when
+there is more than one. `--provider <name>` or `RECALL_AGENT` narrows to one, and the footer says
+so. Naming an agent this build cannot read is refused outright rather than answered from a corpus
+that isn't theirs.
 
 Codex archives to its own tree, so adding it never rebuilds an existing Claude Code archive.
 

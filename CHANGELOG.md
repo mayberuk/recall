@@ -6,8 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Messages sent while an agent is working are kept.** Claude Code records them apart from the
+  rest of the conversation, and recall skipped them.
+- **A new author, `unknown`, shown as "unknown sender".** RuCode delivers your messages and other
+  agents' the same way, so neither can be told from the other. They were counted as the harness's
+  and ranked at a quarter weight; they now rank like a typed message. `--mine` still returns only
+  what you typed, and the footer says how many messages of unknown sender it left out.
+  `--author unknown` returns them. RuCode's own notices (wake digests, "was merged" notes) arrive
+  the same way, so they rank at full weight too.
+- **Codex `exec` calls and their output are archived**, under `--tools` and `--results`. Only
+  `function_call` records were read before, which left out most of Codex's tool output.
+
 ### Changed
 
+- **Every agent is searched by default.** With no `--provider` and no `RECALL_AGENT`, or either set
+  to `auto`, a command reads every agent that has sessions on the machine, not only the one asking.
+  When it read more than one, each result names its agent (`provider` in JSON), and a narrowed
+  search says in the footer which agents it left out. A Codex session's own id is now left out of
+  its searches, as a Claude Code one is.
+- **The first command after upgrading takes longer, once.** It reads the transcripts still on disk
+  again, so that past sessions get the changes above, and says so on stderr. A turn whose
+  transcript is gone is left exactly as it was.
+- **Codex's injected instructions are no longer yours.** `AGENTS.md`, the environment block and
+  skill bodies are filed as `system`. Rollouts from Codex 0.72 carry nothing to tell them apart
+  and are unchanged.
 - **Memory no longer grows with the archive.** Every command used to read whole tier files into
   memory; now a pass reads 256 KB blocks into buffers it reuses, keeps 80 bytes for each matching
   turn, and reads back the text of only the turns it prints. Answers are unchanged, byte for byte,
