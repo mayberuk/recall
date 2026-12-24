@@ -125,6 +125,7 @@ func line(session string, n int, role, block string) string {
 func (a archive) env(home string) []string {
 	return append(os.Environ(),
 		"RECALL_HOME="+home, "CLAUDE_PROJECTS_DIR="+a.projects, "RECALL_AGENT=claude-code",
+		"CODEX_HOME="+filepath.Join(home, "no-codex"),
 		"CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID=", "CODEX_SESSION_ID=", "GOMEMLIMIT=", "GOGC=", "NO_COLOR=1")
 }
 

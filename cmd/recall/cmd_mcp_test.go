@@ -1308,6 +1308,7 @@ func buildRecallForWireTest(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "recall")
 	cmd := exec.Command("go", "build", "-o", bin, ".")
+	cmd.Env = append(os.Environ(), "HOME="+callerHome)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build -o %s .: %v\n%s", bin, err, out)
 	}
