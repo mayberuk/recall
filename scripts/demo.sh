@@ -27,4 +27,5 @@ run find idempotency
 run turns "connection pool" --limit 1
 run when "rate limit"
 run show 6e2b8d15 --turn 6e2b8d15-0001-4000-8000-000000000001 --around 1
+run stats 6e2b8d15
 run doctor

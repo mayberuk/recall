@@ -41,6 +41,7 @@ them are what you came back for.
 | what was said around it | `recall show <session> [query]` |
 | when did this come up | `recall when <query>` |
 | where did that session leave off | `recall recap [session]` |
+| how did that session behave | `recall stats <session>` |
 | reopen that session in its own agent | `recall resume <session>` |
 | have I hit this before, anywhere | `recall find <query> --all` |
 | is the archive sound | `recall doctor` |
@@ -155,6 +156,35 @@ reported an error, never the command's own output, which can quote the transcrip
 names an override command by its program and the number of arguments it hides, because arguments
 can carry a key. `recap` is not offered over MCP, because it spends tokens
 the caller did not budget.
+
+### `recall stats`
+
+How one session behaved, in at most fifteen lines, for Claude Code and Codex: when it ran and on
+which models, its tool calls and how many failed, its three largest tool outputs, its tokens and the
+largest context one request carried, its compactions, and its subagents. `--json` carries the same
+facts, with every tool and every compaction.
+
+```
+recall stats 5fd86b00
+recall stats 5fd86b00 --json
+recall stats 019b2389-e4b6 --provider codex
+```
+
+It reads the session's own transcript, because the archive holds none of this, so a session whose
+transcript has been deleted exits `3` with `source_vanished`. A figure the transcript does not hold
+prints as "not recorded" and is null or absent in JSON, never zero.
+
+- A usage record is counted once per message id and a tool call once per call id, so records
+  repeated by streaming, resuming or forking do not add up twice.
+- A call failed only if its record marks it as an error. The text of a result is never judged.
+- Everything but the subagent lines is the session's own thread. Subagent tokens are never added to
+  the total.
+- `input` leaves out what was read from or written to the cache, for both agents.
+- Codex records whether a command, file change or MCP call failed, but not whether the model's own
+  call around it did, so those are counted on their own line. Its token total is the last running
+  total it wrote, which leaves out the requests that compacted the context.
+- A large output is named by the turn `recall show --turn` opens, or by its call id where recall
+  archives no turn for it.
 
 ### `recall resume`
 

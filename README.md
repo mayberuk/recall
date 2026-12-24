@@ -118,6 +118,7 @@ Paste this to any agent with shell access:
 | What was the command I ran? | `recall turns <words> --tools` (calls that merely searched for it rank lower) |
 | What did I type, in one session or one morning? | `recall turns --session <id> --mine` · `recall turns --mine --since 2026-08-01T09:00 --until 2026-08-01T12:00` (`--mine` does not yet cover messages sent through RuCode) |
 | When did this first come up? | `recall when <query>` |
+| How did that session behave: failures, tokens, compactions? | `recall stats <session>` |
 | Have I hit this before, anywhere? | `recall find <query> --all` |
 | Where did that session leave off? | `recall recap [session]` (a small model writes the narrative) |
 | Is the archive healthy? | `recall doctor` |

@@ -134,11 +134,10 @@ var expectedDeltas = []struct {
 		reason: "turns lists without a query, and the which-command table is where a caller looks.",
 	},
 	{
-		name: "guide",
-		from: "  recall turns \"why did we pick bitrise\" --all\n",
-		to:   "  recall turns --mine --since 2026-08-01T09:00 --until 2026-08-01T12:00\n",
-		reason: "a listing recipe replaces one that repeated the which-command table, because the " +
-			"guide is held under 4 KB.",
+		name:   "guide",
+		from:   "  recall turns \"why did we pick bitrise\" --all\n",
+		to:     "",
+		reason: "dropped to keep the guide under 4 KB; the which-command table has both forms of turns.",
 	},
 	{
 		name:   "guide",
@@ -151,6 +150,13 @@ var expectedDeltas = []struct {
 		from:   "  recall when codepush --brief\n",
 		to:     "",
 		reason: "dropped to keep the guide under 4 KB; when and --brief are both listed above.",
+	},
+	{
+		name: "guide",
+		from: "  have I hit this before          recall find <query> --all\n",
+		to: "  how did that session behave     recall stats <session>\n" +
+			"  have I hit this before          recall find <query> --all\n",
+		reason: "recall stats is a new verb, listed where the guide maps a question to a command.",
 	},
 	{
 		name: "common term, budget",

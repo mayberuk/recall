@@ -70,6 +70,7 @@ A test that would pass against wrong behaviour is not coverage. Specifically:
 | `internal/scan` | the linear search, incl. hand-written arm64/amd64 fold assembly |
 | `internal/archive` | the tiered store, cursors, dedup, multi-agent groups |
 | `internal/strip` | per-agent transcript decoding; each agent registers a `Provider` |
+| `internal/stats` | what `recall stats` counts; `internal/strip` decodes each agent into it |
 | `internal/hit` | the 80-byte record a search keeps for each matching turn |
 | `internal/render` | every output form: text, `--json`, `--format jsonl`, the `──` footer |
 | `internal/mcp` | the MCP server, its five tools, and the client install recipes |

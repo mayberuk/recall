@@ -175,3 +175,25 @@ func TestAFailedWriteSaysTheArchiveCanStillBeSearched(t *testing.T) {
 		t.Errorf("--no-update, which the error offers: exit %d\n%s", held.code, held.stderr)
 	}
 }
+
+// The same damage sets the agent aside under --no-update, which cannot write.
+func TestADamagedArchiveThatCanBeRepairedIsRepairedNotSkipped(t *testing.T) {
+	for _, file := range []string{"conversation.turns", "meta.json"} {
+		t.Run(file, func(t *testing.T) {
+			twoAgents(t)
+			build(t)
+			ruin(t, filepath.Join(codexArchive(), file))
+
+			// "rollout" is in the Codex session alone.
+			for _, args := range [][]string{{"find", "rollout", "--all"}, {"find", "rollout", "--all", "--no-update"}} {
+				got := freshRecall(t, args...)
+				if got.code != 0 || !strings.Contains(got.stdout, codexSess[:8]) {
+					t.Errorf("%v: exit %d, want the Codex session:\n%s%s", args, got.code, got.stdout, got.stderr)
+				}
+				if said := got.stdout + got.stderr; strings.Contains(said, "codex sessions were NOT") {
+					t.Errorf("%v reports Codex as not searched:\n%s", args, said)
+				}
+			}
+		})
+	}
+}

@@ -49,6 +49,7 @@ WHICH COMMAND
   what did I type                 recall turns --session <id> --mine
   when did this come up           recall when <query>
   where did that session stand    recall recap [session]   (spends model tokens)
+  how did that session behave     recall stats <session>
   have I hit this before          recall find <query> --all
   is the archive healthy          recall doctor
 
@@ -117,7 +118,6 @@ EXIT CODES
 
 RECIPES
   recall find "build number" --since 2w --not testbuild --author assistant
-  recall turns --mine --since 2026-08-01T09:00 --until 2026-08-01T12:00
 `
 
 // guideBrief keeps what a caller cannot guess elsewhere — how a query is

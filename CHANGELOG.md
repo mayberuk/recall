@@ -13,7 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `--mine` leaves out messages sent through RuCode, whose sender is not recorded. MCP
   `recall_turns` no longer requires `query`.
 - **A RuCode thread id or `t3-thread://` link works wherever a session id does**: `show`, `recap`,
-  `resume`, `--session` and the MCP equivalents. Ids starting `thread:`, `mcp:`, `import:`,
+  `resume`, `stats`, `--session` and the MCP equivalents. Ids starting `thread:`, `mcp:`, `import:`,
   `codex-run:` or `workflow:` and `[title](t3-thread://…)` links count too. `--session` matches all the thread's sessions; the
   others use the newest archived one and name the rest. It asks `t3 thread show`, and needs a RuCode
   release that reports `sessionIds`.
@@ -37,6 +37,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   still counts only subagents.
 - **Codex `exec` calls and their output are archived**, under `--tools` and `--results`. Only
   `function_call` records were read before, which left out most of Codex's tool output.
+- **`recall stats <session>`** says how a Claude Code or Codex session behaved, in at most fifteen
+  lines or as `--json`: its times and models, tool calls and failures, the three largest tool
+  outputs, tokens and the largest context of one request, compactions, and subagents. It reads the
+  session's own transcript, counts each request and each tool call once, and prints "not recorded"
+  for a figure the transcript does not hold.
 
 ### Changed
 

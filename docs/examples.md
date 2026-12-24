@@ -25,6 +25,7 @@ WHICH COMMAND
   what did I type                 recall turns --session <id> --mine
   when did this come up           recall when <query>
   where did that session stand    recall recap [session]   (spends model tokens)
+  how did that session behave     recall stats <session>
   have I hit this before          recall find <query> --all
   is the archive healthy          recall doctor
 
@@ -93,7 +94,6 @@ EXIT CODES
 
 RECIPES
   recall find "build number" --since 2w --not testbuild --author assistant
-  recall turns --mine --since 2026-08-01T09:00 --until 2026-08-01T12:00
 ```
 
 ## `recall find`: which session talked about this
@@ -189,6 +189,24 @@ turns 1-3 of 6
 ```
 
 Any unique session-id prefix works, which is why `6e2b8d15` is enough.
+
+## `recall stats`: how did that session behave
+
+Read from the session's own transcript rather than the archive. The demo session made no tool call,
+so those sections say "none"; a session with calls lists them, and its three largest outputs with the
+turn id `recall show --turn` opens.
+
+```console
+$ recall stats 6e2b8d15
+session 6e2b8d15-4c70-4a93-b8e1-05d7c2914f63 · claude-code
+started 2026-06-03T09:00:00Z · ended 2026-06-03T09:20:00Z · lasted 20m0s
+models: claude-opus-5
+tool calls: none
+largest tool outputs: none
+tokens: input 12 · cache read 2,700 · cache write 3,600 · output 281
+largest context of one request: 2,104
+compactions: none
+```
 
 ## `recall doctor`: is the archive sound
 
