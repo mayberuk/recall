@@ -50,7 +50,7 @@ func init() {
 // turns answers with the passage instead of the session. find, then choosing,
 // then show is three round trips for one question, and an agent that pays
 // context per attempt abandons after about two.
-func turns(args []string, out io.Writer) error {
+func turns(args []string, out io.Writer) (err error) {
 	c := newTurnsCmd()
 	g, f := c.g, c.f
 	words, err := parseArgs(c.fs, args)
@@ -78,6 +78,7 @@ func turns(args []string, out io.Writer) error {
 	}
 
 	defer corp.close()
+	defer corp.finish(&err)
 
 	s, err := corp.search(q, f, rank.Concentration)
 	if err != nil {

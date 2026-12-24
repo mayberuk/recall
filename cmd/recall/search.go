@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -324,15 +325,18 @@ func openCorpus(noUpdate bool, tiers []schema.Tier, sc *render.Scope) (*corpus, 
 	if noUpdate {
 		cov, err := group.Coverage()
 		if err != nil {
-			return nil, fperr.New(fperr.BadArchive,
-				"there is no archive to search yet; run the same command without --no-update to build one")
+			if len(group.Failed()) == 0 && len(group.Unbuilt()) == len(group.Stores()) {
+				return nil, fperr.New(fperr.BadArchive,
+					"there is no archive to search yet; run the same command without --no-update to build one")
+			}
+			return nil, err
 		}
 		c.coverage, c.unbuilt = cov, group.Unbuilt()
 		c.refreshedAgo = ago(time.Since(oldestWrite(group)))
 	} else {
 		res, err := group.Update()
 		if err != nil {
-			return nil, err
+			return nil, stillSearchable(err, group)
 		}
 		c.coverage, c.refreshed = res.Coverage, true
 		c.refreshedAgo = "just now"
@@ -356,6 +360,18 @@ func openCorpus(noUpdate bool, tiers []schema.Tier, sc *render.Scope) (*corpus, 
 		c.wide = func() (scan.Source, error) { return view.Blocks(nil) }
 	}
 	return c, nil
+}
+
+// stillSearchable adds, to a failure to write, the way to search without
+// writing.
+func stillSearchable(err error, group *archive.Group) error {
+	var fe *fperr.Error
+	if !errors.As(err, &fe) || fe.Code != fperr.AtomicWriteFailed || len(group.Unbuilt()) == len(group.Stores()) {
+		return err
+	}
+	out := *fe
+	out.Msg += " — --no-update still searches what is archived"
+	return &out
 }
 
 const rereadNotice = "recall: reading the transcripts still on disk once more, because this version keeps more messages and names senders differently — this run takes longer than usual"
@@ -403,7 +419,7 @@ func (c *corpus) providerOf(origin schema.Agent) string {
 
 // agentNotes are the footer lines for agents this run did not read.
 func (c *corpus) agentNotes() []string {
-	var out []string
+	out := c.failureNotes()
 	if len(c.leftOut) > 0 {
 		out = append(out, fmt.Sprintf("narrowed to %s — %s sessions were NOT searched (--provider all)",
 			agentList(c.agents), agentList(c.leftOut)))
@@ -426,6 +442,38 @@ type turnReader interface {
 	// negative, so the coverage line says so.
 	Unknown() []string
 	Close() error
+}
+
+// failureNotes name the agents that could not be read, and why.
+func (c *corpus) failureNotes() []string {
+	if c.group == nil {
+		return nil
+	}
+	var out []string
+	for _, f := range c.group.Failed() {
+		how := "NOT all searched"
+		if c.group.Lost(f.Agent) {
+			how = "NOT searched"
+		}
+		out = append(out, fmt.Sprintf("%s sessions were %s — %v", f.Agent, how, f.Err))
+	}
+	return out
+}
+
+// finish runs on a command's way out. It names on stderr the agents that could
+// not be read, and does not let "nothing found" stand for them.
+func (c *corpus) finish(err *error) {
+	notes := c.failureNotes()
+	if len(notes) == 0 {
+		return
+	}
+	for _, n := range notes {
+		fmt.Fprintln(os.Stderr, "recall: "+n)
+	}
+	var fe *fperr.Error
+	if errors.As(*err, &fe) && (fe.Code == fperr.NoHits || fe.Code == fperr.NotFound) {
+		*err = c.group.Failed()[0].Err
+	}
 }
 
 // close lets go of the archive's files. The turns already read stay valid.

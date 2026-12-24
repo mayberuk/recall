@@ -32,7 +32,7 @@ func init() {
 		"recall when wallet --all --brief")
 }
 
-func when(args []string, out io.Writer) error {
+func when(args []string, out io.Writer) (err error) {
 	cmd := newWhenCmd()
 	fs, g, f := cmd.fs, cmd.g, cmd.f
 	words, err := parseArgs(fs, args)
@@ -57,6 +57,7 @@ func when(args []string, out io.Writer) error {
 	}
 
 	defer c.close()
+	defer c.finish(&err)
 
 	s, err := c.search(q, f, rank.Chronological)
 	if err != nil {

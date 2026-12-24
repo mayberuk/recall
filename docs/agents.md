@@ -66,6 +66,10 @@ were not searched. Naming an agent this build has no reader for is refused: `--p
 exits 2 with `ERROR_CODE=arg_error` rather than answering out of another agent's corpus under
 Gemini's name.
 
+An agent whose sessions or archive cannot be read does not stop a search of the others: stderr and
+the footer name it and say why. The command fails, with that agent's error and exit 3, when it was
+the only one asked for or the only one there is, or when nothing was found in the rest.
+
 The calling session is left out of its own searches, found through `CLAUDE_CODE_SESSION_ID`,
 `CODEX_THREAD_ID` and `CODEX_SESSION_ID`.
 

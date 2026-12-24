@@ -94,7 +94,7 @@ func init() {
 // from the store and the checkout; only the narrative is a model's, and the
 // prompt forbids it from stating status — a recap that misstates state is worse
 // than none, so state has exactly one source.
-func recap(args []string, out io.Writer) error {
+func recap(args []string, out io.Writer) (err error) {
 	cmd := newRecapCmd()
 	words, err := parseArgs(cmd.fs, args)
 	if err != nil {
@@ -124,6 +124,7 @@ func recap(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	defer c.finish(&err)
 	if len(turns) == 0 {
 		return fperr.New(fperr.NotFound, "session %s has no conversation turns to recap", id)
 	}
@@ -191,6 +192,13 @@ func recap(args []string, out io.Writer) error {
 	return nil
 }
 
+// finishIfFailed is finish for a path that returns no corpus to finish later.
+func finishIfFailed(c *corpus, err *error) {
+	if *err != nil {
+		c.finish(err)
+	}
+}
+
 // recapSession picks the session to recap and reads it, along with the footer's
 // account of the choice when none was named. The archive is closed again before
 // it returns: the model command that follows can take minutes.
@@ -201,6 +209,7 @@ func recapSession(cmd *recapCmd, words []string) (id string, turns []schema.Turn
 			return "", nil, "", nil, err
 		}
 		defer c.close()
+		defer finishIfFailed(c, &err)
 		found, err := resolveSession(c.src, words[0])
 		if err != nil {
 			return "", nil, "", nil, err
@@ -213,6 +222,7 @@ func recapSession(cmd *recapCmd, words []string) (id string, turns []schema.Turn
 		return "", nil, "", nil, err
 	}
 	defer c.close()
+	defer finishIfFailed(c, &err)
 	selves := callingSessions(cmd.includeSelf)
 	if id, err = newestSession(c.src, selves...); err != nil {
 		return "", nil, "", nil, err

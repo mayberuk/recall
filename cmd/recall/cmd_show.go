@@ -58,7 +58,7 @@ func init() {
 		"recall show 5fd86b00 --turn a1db2039 --chars 2000")
 }
 
-func show(args []string, out io.Writer) error {
+func show(args []string, out io.Writer) (err error) {
 	cmd := newShowCmd()
 	fs, g := cmd.fs, cmd.g
 	words, err := parseArgs(fs, args)
@@ -87,6 +87,7 @@ func show(args []string, out io.Writer) error {
 		return err
 	}
 	defer c.close()
+	defer c.finish(&err)
 	found, err := resolveSession(c.src, words[0])
 	if err != nil {
 		return err

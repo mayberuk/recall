@@ -83,6 +83,9 @@ type Store struct {
 	force    bool
 	workers  int
 
+	// failures is the group's, set by OpenGroup.
+	failures *failures
+
 	// onListed and onStatted reproduce the cleanup race in tests. Claude Code
 	// deletes transcripts at startup, so a file can vanish between the walk and
 	// the stat, or between the stat and the open; neither window is reachable

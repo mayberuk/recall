@@ -48,23 +48,40 @@ type tierFile struct {
 // It takes no lock. Each file is replaced by rename, so what is opened is always
 // one update's whole file; the order openTier opens them in covers the rest.
 func (g *Group) Open(want ...schema.Tier) (*View, error) {
-	v := &View{stores: len(g.stores)}
-	for _, s := range g.stores {
+	v := &View{}
+	for _, s := range slices.Clone(g.stores) {
 		// Metadata read before this is read again if it changed, so a tail another
 		// process committed since is not skipped on the strength of an old hint.
 		if s.tailsKnown && s.metaChanged() {
 			s.loadMeta()
 		}
-		for _, tier := range filesFor(want) {
-			f, err := s.openTier(tier)
-			if err != nil {
+		files, err := s.openTiers(want)
+		if err != nil {
+			if !g.drop(s, err) {
 				_ = v.Close()
 				return nil, err
 			}
-			v.files = append(v.files, f)
+			continue
 		}
+		v.files = append(v.files, files...)
+		v.stores++
 	}
 	return v, nil
+}
+
+func (s *Store) openTiers(want []schema.Tier) ([]*tierFile, error) {
+	var out []*tierFile
+	for _, tier := range filesFor(want) {
+		f, err := s.openTier(tier)
+		if err != nil {
+			for _, o := range out {
+				_ = o.close()
+			}
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, nil
 }
 
 // View is Open for this store alone.
@@ -240,7 +257,10 @@ func (v *View) Blocks(keep func(repo string) bool) (*Blocks, error) {
 	for i, f := range v.files {
 		segs, err := f.plan(i, f.picked(keep))
 		if err != nil {
-			return nil, err
+			if !f.store.failures.setAside(f.store.agent, err) {
+				return nil, err
+			}
+			continue
 		}
 		b.segs = append(b.segs, segs...)
 	}
@@ -277,8 +297,21 @@ func (b *Blocks) Len() int { return len(b.segs) }
 // them, which is so when several stores are read as one. Walk gives that order.
 func (b *Blocks) Interleaved() bool { return b.v.stores > 1 }
 
-// Read fills dst with block i's turns.
+// Read fills dst with block i's turns. A damaged block of a store the group can
+// do without reads as empty.
 func (b *Blocks) Read(i int, dst *schema.Batch) error {
+	err := b.read(i, dst)
+	if err == nil {
+		return nil
+	}
+	if s := b.v.files[b.segs[i].file].store; !s.failures.setAside(s.agent, err) {
+		return err
+	}
+	dst.Turns, dst.At = dst.Turns[:0], dst.At[:0]
+	return nil
+}
+
+func (b *Blocks) read(i int, dst *schema.Batch) error {
 	seg := &b.segs[i]
 	f := b.v.files[seg.file]
 	nb, nt := int(seg.base.end-seg.base.off), int(seg.tail.end-seg.tail.off)

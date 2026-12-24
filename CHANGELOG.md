@@ -29,7 +29,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   to `auto`, a command reads every agent that has sessions on the machine, not only the one asking.
   When it read more than one, each result names its agent (`provider` in JSON), and a narrowed
   search says in the footer which agents it left out. A Codex session's own id is now left out of
-  its searches, as a Claude Code one is.
+  its searches, as a Claude Code one is. An agent that cannot be read is named on stderr and in the
+  footer, and the others are searched; if they hold nothing, the command fails rather than report
+  no hits.
 - **The first command after upgrading takes longer, once.** It reads the transcripts still on disk
   again, so that past sessions get the changes above, and says so on stderr. A turn whose
   transcript is gone is left exactly as it was. A transcript that cannot be read then, or a
