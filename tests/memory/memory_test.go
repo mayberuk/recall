@@ -10,6 +10,8 @@ package memory
 
 import (
 	"bufio"
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -123,7 +125,7 @@ func line(session string, n int, role, block string) string {
 func (a archive) env(home string) []string {
 	return append(os.Environ(),
 		"RECALL_HOME="+home, "CLAUDE_PROJECTS_DIR="+a.projects, "RECALL_AGENT=claude-code",
-		"CLAUDE_CODE_SESSION_ID=", "GOMEMLIMIT=", "GOGC=", "NO_COLOR=1")
+		"CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID=", "CODEX_SESSION_ID=", "GOMEMLIMIT=", "GOGC=", "NO_COLOR=1")
 }
 
 // peak runs one command to its end and returns the most memory it held.
@@ -264,6 +266,11 @@ func checks(t *testing.T, small, large archive) []check {
 		{name: "first build", limit: bulkLimit, measure: func(t *testing.T, binary string) int64 {
 			return peak(t, binary, large.env(t.TempDir()), "find", rare, "--all")
 		}},
+		// The control never rereads, so it has nothing to fail this with.
+		{name: "reread after an upgrade", limit: bulkLimit, passable: true, measure: func(t *testing.T, binary string) int64 {
+			forgetDecoder(t, large.home)
+			return peak(t, binary, large.env(large.home), "find", rare, "--all")
+		}},
 		{name: "update after one transcript grew", limit: updateLimit, passable: true, measure: func(t *testing.T, binary string) int64 {
 			f, err := os.OpenFile(large.transcript, os.O_APPEND|os.O_WRONLY, 0)
 			if err != nil {
@@ -275,6 +282,38 @@ func checks(t *testing.T, small, large archive) []check {
 			}
 			return peak(t, binary, large.env(large.home), "find", rare, "--all")
 		}},
+	}
+}
+
+// forgetDecoder leaves the archive as a release with no decoder version wrote
+// it, so that the next update reads every transcript again.
+func forgetDecoder(t *testing.T, home string) {
+	t.Helper()
+	read := func(name string) []byte {
+		data, err := os.ReadFile(filepath.Join(home, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	raw, sums := read("meta.json"), read("checksums")
+	var meta map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := meta["decoder"]; !ok {
+		t.Fatal("the archive records no decoder version to forget")
+	}
+	delete(meta, "decoder")
+	next, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := func(b []byte) []byte { return fmt.Appendf(nil, "%x", sha256.Sum256(b)) }
+	for name, data := range map[string][]byte{"meta.json": next, "checksums": bytes.Replace(sums, digest(raw), digest(next), 1)} {
+		if err := os.WriteFile(filepath.Join(home, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

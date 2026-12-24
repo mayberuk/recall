@@ -12,6 +12,7 @@ CGO_ENABLED=0 go build -o "$work/recall" ./cmd/recall
 projects="$(go run ./scripts/demo "$work/home")"
 
 export CLAUDE_PROJECTS_DIR="$projects"
+export CODEX_HOME="$work/codex"
 export RECALL_HOME="$work/archive"
 export RECALL_NO_STATS="${RECALL_NO_STATS:-}"
 unset CLAUDE_SESSION_ID CLAUDECODE CODEX_THREAD_ID CODEX_SESSION_ID RECALL_AGENT 2>/dev/null || true
