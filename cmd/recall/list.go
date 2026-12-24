@@ -170,7 +170,7 @@ func (c *turnsCmd) nextCommand(skip int) string {
 			}
 			return
 		}
-		parts = append(parts, "--"+fl.Name, shellArg(v))
+		parts = append(parts, "--"+fl.Name, render.ShellArg(v))
 	})
 	return strings.Join(append(parts, "--skip", strconv.Itoa(skip)), " ")
 }

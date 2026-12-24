@@ -62,6 +62,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A suggested command survives the shell.** A query or flag value holding `;`, `&`, `|`,
+  parentheses, a glob or a newline is now quoted.
 - **A build of a store with one very long transcript no longer holds every other one in memory
   while it waits.**
 - **Skipped turns are counted once.** A search that found nothing, or not everything, reads the

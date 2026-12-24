@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -430,5 +433,54 @@ func TestFollowingTheMCPNextPageNoteUnderARelativeSinceMissesNoTurn(t *testing.T
 
 	if _, next := page(map[string]any{"since": "2026-08-01", "limit": 1}); next != "next page: skip 1" {
 		t.Errorf("an absolute since gave the note %q, want only the skip", next)
+	}
+}
+
+func TestTheNextPageCommandSurvivesTheShell(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("runs the command through sh")
+	}
+	for name, branch := range map[string]string{
+		"parentheses": "topic(1)", "semicolon": "a;b", "ampersand": "a&b", "pipe": "a|b",
+		"quote": "it's", "substitution": "$(id)", "redirect": "a>b", "newline": "one\ntwo", "empty": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			listStore(t)
+			root := os.Getenv("CLAUDE_PROJECTS_DIR")
+			path := filepath.Join(root, "-scratch-project", listSession+".jsonl")
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if branch != "" {
+				quoted, err := json.Marshal(branch)
+				if err != nil {
+					t.Fatal(err)
+				}
+				b = bytes.ReplaceAll(b, []byte(`"gitBranch":"main"`), append([]byte(`"gitBranch":`), quoted...))
+				if err := os.WriteFile(path, b, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			view := listed(t, "--since", "2026-08-01", "--limit", "1", "--branch", branch)
+			command := ""
+			for _, n := range view.Coverage.Notes {
+				if c, ok := strings.CutPrefix(n, "next page: "); ok {
+					command = c
+				}
+			}
+			if command == "" {
+				t.Fatalf("no next-page command in %q", view.Coverage.Notes)
+			}
+			got, err := exec.Command("sh", "-c", "recall() { printf '%s\\000' \"$@\"; }\n"+command).Output()
+			if err != nil {
+				t.Fatalf("sh refused %q: %v", command, err)
+			}
+			want := []string{"turns", "--branch", branch, "--json", "--limit", "1", "--since", "2026-08-01", "--skip", "1", ""}
+			if args := strings.Split(string(got), "\x00"); !slices.Equal(args, want) {
+				t.Errorf("%q ran with %q, want %q", command, args, want)
+			}
+		})
 	}
 }

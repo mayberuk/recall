@@ -572,16 +572,7 @@ func (c *corpus) betterElsewhere(q string, f *searchFlags, s searched) ([]string
 	}
 	return []string{fmt.Sprintf(
 		"turns elsewhere on this machine carry %d of the %d terms, against %d here — run: recall find %s --all",
-		wide.Match.Required, wide.Match.Total, s.scan.Match.Required, shellArg(q))}, nil
-}
-
-// shellArg quotes a suggested command's query so pasting it back is one
-// argument.
-func shellArg(s string) string {
-	if s != "" && !strings.ContainsAny(s, " \t'\"\\$`") {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+		wide.Match.Required, wide.Match.Total, s.scan.Match.Required, render.ShellArg(q))}, nil
 }
 
 func displayRepo(id string) string {
