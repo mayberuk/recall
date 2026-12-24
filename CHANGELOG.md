@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [1.6.0] - 2026-12-24
 
 ### Added
 
@@ -60,7 +60,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Codex's injected instructions are no longer yours.** `AGENTS.md`, the environment block and
   skill bodies are filed as `system`. Rollouts from Codex 0.72 carry nothing to tell them apart
   and are unchanged.
-- **Memory no longer grows with the archive.** Every command used to read whole tier files into
+- **Searches are faster.** End to end on a 6.15 GB session store, 1.5.0 against this: 105 → 47 ms
+  over the conversation, 211 → 75 ms with tool output, 253 → 86 ms for a search that finds nothing.
+- **Memory grows far more slowly than the archive.** Every command used to read whole tier files into
   memory; now a pass reads 256 KB blocks into buffers it reuses, keeps 80 bytes for each matching
   turn, and reads back the text of only the turns it prints. Answers are unchanged, byte for byte,
   but for the count corrected below and, in a search over several agents, hits that tie: those now

@@ -31,6 +31,14 @@ func report(args []string) error {
 	}
 	defer cleanup()
 
+	// Before anything loads a corpus: a child's peak memory starts at this
+	// process's own size.
+	fmt.Fprintln(os.Stderr, "benchrun: timing the scenarios")
+	scenarios, err := measureScenarios(root, generated, *runs)
+	if err != nil {
+		return err
+	}
+
 	facts, err := describeCorpora(generated)
 	if err != nil {
 		return err
@@ -44,12 +52,6 @@ func report(args []string) error {
 	// The report tabulates per-corpus figures, so a benchmark measured against
 	// neither corpus has no row to sit in.
 	micro = bench.Judgeable(micro)
-
-	fmt.Fprintln(os.Stderr, "benchrun: timing the scenarios")
-	scenarios, err := measureScenarios(root, generated, *runs)
-	if err != nil {
-		return err
-	}
 
 	fmt.Fprintln(os.Stderr, "benchrun: measuring the gates")
 	gates, err := measureGates(bench.Size(*gateSize))
