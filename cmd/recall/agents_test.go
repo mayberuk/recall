@@ -1,0 +1,304 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/mayberuk/recall/internal/render"
+	"github.com/mayberuk/recall/internal/schema"
+)
+
+const (
+	claudeSess = "c1a00000-0000-4000-8000-000000000001"
+	codexSess  = "0198f0e4-1c2b-7a3d-9f10-000000000002"
+)
+
+// twoAgents is one Claude Code session, holding a typed message and one RuCode
+// delivered, and one Codex rollout. All three carry "zebrafish".
+func twoAgents(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	write := func(path string, lines ...string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claude := func(n int, fields, text string) string {
+		return fmt.Sprintf(`{"type":"user","uuid":"c1a00000-0000-4000-8000-0000000001%02d","sessionId":%q,`+
+			`"timestamp":"2026-12-20T10:00:%02d.000Z","cwd":"/w/app",%s,"message":{"role":"user","content":%q}}`,
+			n, claudeSess, n, fields, text)
+	}
+	write(filepath.Join(dir, "projects", "-w-app", claudeSess+".jsonl"),
+		claude(1, `"entrypoint":"cli","promptSource":"typed"`, "zebrafish from the keyboard"),
+		claude(2, `"entrypoint":"t3-code","promptSource":"sdk"`, "zebrafish from the panel"))
+	write(filepath.Join(dir, "codex", "sessions", "2026", "12", "20", "rollout-2026-12-20T10-00-00-"+codexSess+".jsonl"),
+		`{"type":"session_meta","timestamp":"2026-12-20T11:00:00.000Z","payload":{"id":"`+codexSess+`","cwd":"/w/app"}}`,
+		`{"type":"response_item","timestamp":"2026-12-20T11:00:01.000Z","payload":{"type":"message","role":"user",`+
+			`"content":[{"type":"input_text","text":"zebrafish from the rollout"}]}}`)
+
+	t.Setenv("RECALL_HOME", filepath.Join(dir, "archive"))
+	t.Setenv("CLAUDE_PROJECTS_DIR", filepath.Join(dir, "projects"))
+	t.Setenv("CODEX_HOME", filepath.Join(dir, "codex"))
+	t.Setenv("RECALL_AGENT", "")
+}
+
+type found struct {
+	Sessions []render.Session `json:"sessions"`
+	Coverage render.Coverage  `json:"coverage"`
+}
+
+func findJSON(t *testing.T, args ...string) found {
+	t.Helper()
+	out, errOut, err := callFind(t, append(args, "--all", "--json")...)
+	if err != nil {
+		t.Fatalf("find %v: %v\n%s", args, err, errOut)
+	}
+	var f found
+	if err := json.Unmarshal([]byte(out), &f); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	return f
+}
+
+// answered is each session with the agent its result names, sorted.
+func answered(f found) []string {
+	var out []string
+	for _, s := range f.Sessions {
+		out = append(out, s.ID+" "+s.Provider)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func narrowing(f found) string {
+	for _, n := range f.Coverage.Notes {
+		if strings.HasPrefix(n, "narrowed to ") {
+			return n
+		}
+	}
+	return ""
+}
+
+func TestByDefaultEveryAgentIsSearchedAndEveryResultNamesIts(t *testing.T) {
+	twoAgents(t)
+
+	f := findJSON(t, "zebrafish")
+	want := []string{codexSess + " codex", claudeSess + " claude-code"}
+	slices.Sort(want)
+	if got := answered(f); !slices.Equal(got, want) {
+		t.Errorf("sessions = %q, want %q", got, want)
+	}
+	if n := narrowing(f); n != "" {
+		t.Errorf("nothing was narrowed, yet the footer says %q", n)
+	}
+
+	lines, _, err := callFind(t, "zebrafish", "--all", "--format", "jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(lines), "\n") {
+		var m struct{ Type, Session, Provider string }
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatal(err)
+		}
+		wanted := map[string]string{claudeSess: "claude-code", codexSess: "codex"}[m.Session]
+		if m.Type == "match" && m.Provider != wanted {
+			t.Errorf("match line for %s names %q, want %q", m.Session, m.Provider, wanted)
+		}
+	}
+
+	text, _, err := callFind(t, "zebrafish", "--all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{claudeSess + "  claude-code  ", codexSess + "  codex  "} {
+		if !strings.Contains(text, want) {
+			t.Errorf("no result header starts %q:\n%s", want, text)
+		}
+	}
+
+	for verb, run := range map[string]func(*bytes.Buffer) error{
+		"turns": func(b *bytes.Buffer) error { return turns([]string{"rollout", "--all"}, b) },
+		"show":  func(b *bytes.Buffer) error { return show([]string{codexSess[:13]}, b) },
+		"when":  func(b *bytes.Buffer) error { return when([]string{"rollout", "--all"}, b) },
+	} {
+		var b bytes.Buffer
+		if err := run(&b); err != nil {
+			t.Fatalf("%s: %v", verb, err)
+		}
+		if !strings.Contains(b.String(), "  codex  ") {
+			t.Errorf("%s does not name the agent:\n%s", verb, b.String())
+		}
+	}
+}
+
+func TestANarrowedSearchSaysWhatItLeftOutAndNamesNoAgent(t *testing.T) {
+	twoAgents(t)
+	t.Setenv("RECALL_AGENT", "codex")
+
+	f := findJSON(t, "zebrafish")
+
+	if got, want := answered(f), []string{codexSess + " "}; !slices.Equal(got, want) {
+		t.Errorf("sessions = %q, want the Codex one alone", got)
+	}
+	if n := narrowing(f); !strings.Contains(n, "narrowed to codex") || !strings.Contains(n, "claude-code sessions were NOT searched") {
+		t.Errorf("footer = %q, want it to name what was searched and what was not", n)
+	}
+}
+
+func TestACodexCallerIsLeftOutOfItsOwnSearch(t *testing.T) {
+	for _, env := range []string{"CODEX_THREAD_ID", "CODEX_SESSION_ID"} {
+		t.Run(env, func(t *testing.T) {
+			twoAgents(t)
+			t.Setenv(env, codexSess)
+
+			if got, want := answered(findJSON(t, "zebrafish")), []string{claudeSess + " claude-code"}; !slices.Equal(got, want) {
+				t.Errorf("sessions = %q, want the caller's own left out", got)
+			}
+			if got := answered(findJSON(t, "zebrafish", "--include-self")); len(got) != 2 {
+				t.Errorf("--include-self answered %q, want both", got)
+			}
+			if got, want := answered(findJSON(t, "zebrafish", "--session", codexSess)), []string{codexSess + " codex"}; !slices.Equal(got, want) {
+				t.Errorf("--session on the caller's own id answered %q", got)
+			}
+		})
+	}
+}
+
+func TestMineIsTypedOnlyAndSaysWhatItLeftOut(t *testing.T) {
+	twoAgents(t)
+	t.Setenv("RECALL_AGENT", "claude-code")
+	const note = "left out 1 message of unknown sender"
+	snippets := func(args ...string) (string, []string) {
+		var said []string
+		f := findJSON(t, append([]string{"zebrafish"}, args...)...)
+		for _, s := range f.Sessions {
+			for _, h := range s.Shown {
+				said = append(said, string(h.Author)+" "+h.Snippet)
+			}
+		}
+		slices.Sort(said)
+		return strings.Join(f.Coverage.Notes, "\n"), said
+	}
+
+	for _, flags := range [][]string{{"--mine"}, {"--author", "human"}} {
+		notes, said := snippets(flags...)
+		if len(said) != 1 || !strings.HasPrefix(said[0], "human ") || !strings.Contains(said[0], "keyboard") {
+			t.Errorf("%v returned %q, want the typed message alone", flags, said)
+		}
+		if !strings.Contains(notes, note) {
+			t.Errorf("%v footer = %q, want %q", flags, notes, note)
+		}
+	}
+
+	notes, said := snippets("--author", "unknown")
+	if len(said) != 1 || !strings.HasPrefix(said[0], "unknown ") || !strings.Contains(said[0], "panel") {
+		t.Errorf("--author unknown returned %q, want the delivered message alone", said)
+	}
+	for _, args := range [][]string{{"--author", "unknown"}, nil, {"--mine", "--since", "2027-01-01"}} {
+		if args != nil && args[0] == "--mine" {
+			out, _, _ := callFind(t, append([]string{"zebrafish", "--all"}, args...)...)
+			notes = out
+		} else {
+			notes, _ = snippets(args...)
+		}
+		if strings.Contains(notes, "unknown sender (") {
+			t.Errorf("%v claims a message was left out:\n%s", args, notes)
+		}
+	}
+
+	text, _, err := callFind(t, "panel", "--all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "unknown sender ") {
+		t.Errorf("the text form does not say the sender is unknown:\n%s", text)
+	}
+}
+
+func TestARecapCountsAnUnknownSenderApartFromYou(t *testing.T) {
+	turn := func(a schema.Author, text string) schema.Turn {
+		return schema.Turn{Session: "s", Author: a, Tier: schema.TierConversation, Text: text, TS: "2026-12-20T10:00:00.000Z"}
+	}
+	facts, dialogue, notRead, _ := recapFacts([]schema.Turn{
+		turn(schema.AuthorUnknown, "please fix the build"),
+		turn(schema.AuthorAssistant, "looking"),
+		turn(schema.AuthorHuman, "thanks"),
+		turn(schema.AuthorSystem, "noise"),
+	})
+	if facts.HumanTurns != 1 || facts.UnknownTurns != 1 || facts.AssistantTurns != 1 || facts.Turns != 3 || notRead != 1 {
+		t.Errorf("facts = %+v, not read %d", facts, notRead)
+	}
+	picked, skipped := pickTurns(dialogue, 10000)
+	prompt := recapPrompt(picked, len(dialogue), skipped)
+	if !strings.Contains(prompt, "· user (unknown sender) ·") || !strings.Contains(prompt, "please fix the build") {
+		t.Errorf("the model is not sent the delivered request as one:\n%s", prompt)
+	}
+}
+
+func TestAnUpgradedArchiveSaysOnceWhyTheRunIsSlow(t *testing.T) {
+	twoAgents(t)
+	findJSON(t, "zebrafish")
+	forgetDecoders(t, os.Getenv("RECALL_HOME"))
+
+	first := freshRecall(t, "find", "zebrafish", "--all")
+	if n := strings.Count(first.stderr, "once more"); first.code != 0 || n != 1 {
+		t.Errorf("exit %d, %d notices:\n%s", first.code, n, first.stderr)
+	}
+	if strings.Contains(first.stderr, "building") {
+		t.Errorf("a second line beside the notice:\n%s", first.stderr)
+	}
+	if second := freshRecall(t, "find", "zebrafish", "--all"); second.stderr != "" {
+		t.Errorf("the next run still says something:\n%s", second.stderr)
+	}
+}
+
+// forgetDecoders leaves every store under home as a release with no decoder
+// version wrote it.
+func forgetDecoders(t *testing.T, home string) {
+	t.Helper()
+	rewritten := 0
+	err := filepath.WalkDir(home, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.Name() != "meta.json" {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var meta map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &meta); err != nil {
+			return err
+		}
+		delete(meta, "decoder")
+		now, err := json.Marshal(meta)
+		if err != nil {
+			return err
+		}
+		sums := filepath.Join(filepath.Dir(path), "checksums")
+		old, err := os.ReadFile(sums)
+		if err != nil {
+			return err
+		}
+		next := strings.Replace(string(old), fmt.Sprintf("%x", sha256.Sum256(raw)), fmt.Sprintf("%x", sha256.Sum256(now)), 1)
+		rewritten++
+		if err := os.WriteFile(sums, []byte(next), 0o644); err != nil {
+			return err
+		}
+		return os.WriteFile(path, now, 0o644)
+	})
+	if err != nil || rewritten == 0 {
+		t.Fatalf("rewrote %d metadata files: %v", rewritten, err)
+	}
+}

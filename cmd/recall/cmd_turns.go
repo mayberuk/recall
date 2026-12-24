@@ -110,7 +110,9 @@ func turns(args []string, out io.Writer) error {
 			if err != nil {
 				return nil, err
 			}
-			view.Passages = append(view.Passages, passageOf(t, p, chars))
+			psg := passageOf(t, p, chars)
+			psg.Provider = corp.providerOf(t.Origin)
+			view.Passages = append(view.Passages, psg)
 		}
 		if len(view.Passages) == 0 {
 			if view.Elsewhere, view.Terms, err = corp.elsewhere(q, f, s.scope); err != nil {

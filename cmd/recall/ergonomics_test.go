@@ -113,7 +113,7 @@ func TestTheHelpAndGuideStateWhatDecidedTheObservedFailure(t *testing.T) {
 // A caller reading the guide or the top-level help must not be told the
 // archive holds only Claude Code's sessions — selection can resolve to any
 // registered agent, and every verb honours it.
-func TestGuideAndUsageDescribeTheSelectedAgentNotClaudeCodeOnly(t *testing.T) {
+func TestGuideAndUsageDescribeEveryAgentNotClaudeCodeOnly(t *testing.T) {
 	var guideOut bytes.Buffer
 	if err := guide(nil, &guideOut); err != nil {
 		t.Fatalf("guide: %v", err)
@@ -131,8 +131,8 @@ func TestGuideAndUsageDescribeTheSelectedAgentNotClaudeCodeOnly(t *testing.T) {
 		if strings.Contains(tc.text, "Claude Code session") {
 			t.Errorf("%s still promises Claude Code sessions only:\n%s", tc.name, tc.text)
 		}
-		if !strings.Contains(tc.text, "selected agent") {
-			t.Errorf("%s does not say it searches the selected agent's sessions:\n%s", tc.name, tc.text)
+		if !strings.Contains(tc.text, "coding") || !strings.Contains(tc.text, "agent") {
+			t.Errorf("%s does not say it searches every coding agent's sessions:\n%s", tc.name, tc.text)
 		}
 	}
 }

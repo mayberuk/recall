@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/mayberuk/recall/internal/fperr"
+	"github.com/mayberuk/recall/internal/schema"
 )
 
 // Group is several agents' stores read as one corpus. Each keeps its own
@@ -100,16 +101,51 @@ func (g *Group) WrittenAt() time.Time {
 // outermost any store reaches and the tallies add up, but the per-file skew
 // does not combine: it is one file's own measurement, so the group reports the
 // widest one and the file that carries it.
+//
+// A store never built adds nothing, and Unbuilt names it; a group with no built
+// store has no coverage to claim.
 func (g *Group) Coverage() (Coverage, error) {
 	var out Coverage
+	var missing error
+	built := 0
 	for _, s := range g.stores {
+		if !fileExists(s.MetaPath()) {
+			_, missing = s.Coverage()
+			continue
+		}
 		cov, err := s.Coverage()
 		if err != nil {
 			return Coverage{}, err
 		}
 		out = widen(out, cov)
+		built++
+	}
+	if built == 0 {
+		return Coverage{}, missing
 	}
 	return out, nil
+}
+
+// Unbuilt are the agents whose archive has never been written.
+func (g *Group) Unbuilt() []schema.Agent {
+	var out []schema.Agent
+	for _, s := range g.stores {
+		if !fileExists(s.MetaPath()) {
+			out = append(out, s.agent)
+		}
+	}
+	return out
+}
+
+// Stale reports that an older decoder wrote one of the stores, so the next
+// Update rereads its transcripts.
+func (g *Group) Stale() bool {
+	for _, s := range g.stores {
+		if s.Stale() {
+			return true
+		}
+	}
+	return false
 }
 
 func widen(out, cov Coverage) Coverage {

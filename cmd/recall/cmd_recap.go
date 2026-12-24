@@ -213,7 +213,7 @@ func recapSession(cmd *recapCmd, words []string) (id string, turns []schema.Turn
 		return "", nil, "", nil, err
 	}
 	defer c.close()
-	selves := recapCallers(cmd.includeSelf)
+	selves := callingSessions(cmd.includeSelf)
 	if id, err = newestSession(c.src, selves...); err != nil {
 		return "", nil, "", nil, err
 	}
@@ -247,27 +247,6 @@ func scopeWords(sc render.Scope) string {
 	}
 }
 
-// recapCallerEnv are the variables the agents set to their own session id.
-// search.go's callingSession reads only the first, which is right for the verbs
-// that search a Claude Code store; a recap may name a Codex session.
-var recapCallerEnv = []string{"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID"}
-
-// recapCallers is every session id the caller's environment names. A Codex
-// process started from a Claude Code one inherits both, and the one it runs is
-// the Codex thread, so a single id is not enough to leave the caller out.
-func recapCallers(include bool) []string {
-	if include {
-		return nil
-	}
-	var ids []string
-	for _, k := range recapCallerEnv {
-		if v := os.Getenv(k); v != "" && !slices.Contains(ids, v) {
-			ids = append(ids, v)
-		}
-	}
-	return ids
-}
-
 // recapPickNote is the footer's account of how a session was chosen with none
 // named. It claims an exclusion only when a caller id was found to exclude.
 func recapPickNote(sc render.Scope, include bool, selves []string) string {
@@ -278,7 +257,7 @@ func recapPickNote(sc render.Scope, include bool, selves []string) string {
 	case len(selves) > 0:
 		return base + " other than the calling session"
 	}
-	return base + "; the calling session could not be detected (none of " + strings.Join(recapCallerEnv, ", ") +
+	return base + "; the calling session could not be detected (none of " + strings.Join(callerEnv, ", ") +
 		" is set), so it may be the one recapped"
 }
 
@@ -295,6 +274,10 @@ func instant(ts string) (time.Time, bool) {
 	return at, err == nil
 }
 
+// fromUser is a message on the user's side of the conversation: typed, or
+// delivered through a tool that records no sender.
+func fromUser(a schema.Author) bool { return a == schema.AuthorHuman || a == schema.AuthorUnknown }
+
 // isDialogue is a turn recapFacts counts as conversation: the user's own words
 // or the main agent's, not a subagent's, a system record or a context block the
 // harness recorded as the user's.
@@ -302,7 +285,7 @@ func isDialogue(t schema.Turn) bool {
 	switch {
 	case isSubagent(t):
 		return false
-	case t.Author == schema.AuthorHuman:
+	case fromUser(t.Author):
 		return !isContextWrapper(t.Text)
 	}
 	return t.Author == schema.AuthorAssistant
@@ -360,13 +343,17 @@ func recapFacts(turns []schema.Turn) (facts render.RecapFacts, dialogue []schema
 		case isSubagent(t):
 			facts.SubagentTurns++
 			notRead++
-		case t.Author == schema.AuthorHuman && isContextWrapper(t.Text):
+		case fromUser(t.Author) && isContextWrapper(t.Text):
 			notRead++
-		case t.Author == schema.AuthorHuman:
+		case fromUser(t.Author):
 			if req, ok := ideRequest(t.Text); ok {
 				t.Text, unwrapped = req, unwrapped+1
 			}
-			facts.HumanTurns++
+			if t.Author == schema.AuthorUnknown {
+				facts.UnknownTurns++
+			} else {
+				facts.HumanTurns++
+			}
 			dialogue = append(dialogue, t)
 		case t.Author == schema.AuthorAssistant:
 			facts.AssistantTurns++
@@ -375,7 +362,7 @@ func recapFacts(turns []schema.Turn) (facts render.RecapFacts, dialogue []schema
 			notRead++
 		}
 	}
-	facts.Turns = facts.HumanTurns + facts.AssistantTurns
+	facts.Turns = facts.HumanTurns + facts.UnknownTurns + facts.AssistantTurns
 	facts.Started, facts.LastActivity = first.TS, first.TS
 	if !started.IsZero() {
 		facts.Started, facts.LastActivity = started.UTC().Format(recapStampLayout), last.UTC().Format(recapStampLayout)
@@ -504,7 +491,7 @@ func pickTurns(dialogue []schema.Turn, budget int) (picked []pickedTurn, skipped
 		if a := dialogue[i].Author; !seen[a] {
 			seen[a], edge[i] = true, true
 		}
-		if lastHuman < 0 && dialogue[i].Author == schema.AuthorHuman {
+		if lastHuman < 0 && fromUser(dialogue[i].Author) {
 			lastHuman = i
 		}
 		if lastReply < 0 && dialogue[i].Author == schema.AuthorAssistant {
@@ -512,10 +499,10 @@ func pickTurns(dialogue []schema.Turn, budget int) (picked []pickedTurn, skipped
 		}
 	}
 	firstHuman := slices.IndexFunc(dialogue, func(t schema.Turn) bool {
-		return t.Author == schema.AuthorHuman && !bareSlashCommand(t.Text)
+		return fromUser(t.Author) && !bareSlashCommand(t.Text)
 	})
 	if firstHuman < 0 {
-		firstHuman = slices.IndexFunc(dialogue, func(t schema.Turn) bool { return t.Author == schema.AuthorHuman })
+		firstHuman = slices.IndexFunc(dialogue, func(t schema.Turn) bool { return fromUser(t.Author) })
 	}
 	if firstHuman >= 0 {
 		edge[firstHuman] = true
@@ -663,7 +650,7 @@ func recapPrompt(picked []pickedTurn, total, skipped int) string {
 	}
 	lastUser, lastAgent := 0, 0
 	for _, p := range picked {
-		if p.turn.Author == schema.AuthorHuman {
+		if fromUser(p.turn.Author) {
 			lastUser = p.n
 		} else {
 			lastAgent = p.n
@@ -685,8 +672,11 @@ func recapPrompt(picked []pickedTurn, total, skipped int) string {
 		}
 		prev = p.n
 		who := "assistant"
-		if p.turn.Author == schema.AuthorHuman {
+		switch p.turn.Author {
+		case schema.AuthorHuman:
 			who = "user"
+		case schema.AuthorUnknown:
+			who = "user (unknown sender)"
 		}
 		fmt.Fprintf(&b, "[turn %d of %d · %s · %s]\n%s\n\n", p.n, total, who, render.RecapTime(p.turn.TS), strings.TrimSpace(p.text))
 	}
@@ -905,6 +895,7 @@ func recapCoverage(c *corpus, v render.Recap, pick string) render.Coverage {
 		ArchiveReaches:   c.coverage.ReachesBeforeLive(),
 		Refreshed:        c.refreshed,
 		RefreshedAgo:     c.refreshedAgo,
+		Notes:            c.agentNotes(),
 	}
 	r := v.Read
 	switch r.Delivery {

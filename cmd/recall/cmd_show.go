@@ -117,6 +117,7 @@ func show(args []string, out io.Writer) error {
 		Full:    full,
 	}
 	if len(ordered) > 0 {
+		view.Provider = c.providerOf(ordered[0].Origin)
 		view.Repo = displayRepo(ordered[0].Repo)
 		view.Branch = ordered[0].Branch
 	}

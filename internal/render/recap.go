@@ -32,6 +32,7 @@ type RecapFacts struct {
 	// counted apart, so the figure does not move with how much work was delegated.
 	Turns          int `json:"turns"`
 	HumanTurns     int `json:"human_turns"`
+	UnknownTurns   int `json:"unknown_turns,omitempty"`
 	AssistantTurns int `json:"assistant_turns"`
 	SubagentTurns  int `json:"subagent_turns,omitempty"`
 
@@ -39,6 +40,14 @@ type RecapFacts struct {
 	// view was built; GitNote says why it is empty when it could not be.
 	GitStatus string `json:"git_status,omitempty"`
 	GitNote   string `json:"git_note,omitempty"`
+}
+
+func (f RecapFacts) turnTally() string {
+	unknown := ""
+	if f.UnknownTurns > 0 {
+		unknown = fmt.Sprintf(", %d unknown sender", f.UnknownTurns)
+	}
+	return fmt.Sprintf("%d (%d you%s, %d assistant)", f.Turns, f.HumanTurns, unknown, f.AssistantTurns)
 }
 
 // The values of RecapRead.Delivery.
@@ -172,7 +181,7 @@ func (r Recap) Text() []byte {
 	writeFact(&b, r.pal, "branch", branch)
 	writeFact(&b, r.pal, "started", RecapTime(f.Started))
 	writeFact(&b, r.pal, "last activity", RecapTime(f.LastActivity))
-	writeFact(&b, r.pal, "turns", fmt.Sprintf("%d (%d you, %d assistant)", f.Turns, f.HumanTurns, f.AssistantTurns))
+	writeFact(&b, r.pal, "turns", f.turnTally())
 	if f.GitStatus != "" {
 		writeFact(&b, r.pal, "git status", "now, in the checkout")
 		lines := strings.Split(strings.TrimRight(f.GitStatus, "\n"), "\n")

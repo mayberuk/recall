@@ -39,8 +39,8 @@ func (s *verbSearcher) Preamble(context.Context) (string, error) {
 	return guideBrief, nil
 }
 
-const guideText = `recall — what was said in any past session of the selected agent, on this machine.
-One query reaches every checkout of a repo, not just the one you are standing in.
+const guideText = `recall — what was said in any past coding-agent session on this machine.
+One query reaches every agent and every checkout of a repo.
 
 WHICH COMMAND
   which session was that          recall find <query>
@@ -73,16 +73,18 @@ WHAT IS SEARCHED, AND WHAT IS NOT
   Conversation only, by default. Tool output is 58% of the store and is only
   searched with --results; tool command lines with --tools.
   Only the repo you are in, across all its checkouts. --all reaches the machine.
+  Every agent's sessions; --provider or RECALL_AGENT narrows to one.
   Your own session and recall's own past output are excluded, because both
   answer the question with itself. --include-self and --include-recall undo that.
-  Every one of these narrowings is printed in the ── footer. If the footer does
-  not mention it, it did not happen.
-  Both numbers in "N sessions · M searched" are within the scope you asked for,
-  so they change with --all, --repo and --session. They are not corpus totals.
+  Every narrowing but repo scope is in the ── footer; if the footer does not
+  mention it, it did not happen.
+  "N sessions · M searched" counts within your scope (--all, --repo,
+  --session), not the whole corpus.
 
 NARROWING
   --since 2w --until 3d      also 12h, 2026-08-01
-  --author human|assistant|agent|system     --mine is --author human
+  --author human|assistant|agent|system|unknown     --mine is --author human
+  unknown: sender not recorded (RuCode). --mine leaves it out and says so.
   --branch <name>   --agent <name>   --session <id>   --repo <name>
 
 CONTEXT COST
@@ -122,7 +124,7 @@ RECIPES
 // guideBrief keeps what a caller cannot guess elsewhere — how a query is
 // read, what is searched, the footer contract — and drops what the tool
 // descriptions, argument schemas, or the CLI itself already carry.
-const guideBrief = `recall — what was said in any past session of the selected agent, on this machine.
+const guideBrief = `recall — what was said in any past coding-agent session on this machine.
 
 HOW A QUERY IS READ
   Terms are ANDed; a query no turn carries in full degrades to the turns
@@ -140,11 +142,14 @@ HOW A QUERY IS READ
 WHAT IS SEARCHED, AND WHAT IS NOT
   Conversation only, by default; --results adds tool output, --tools adds
   command lines. Only the current repo, across its checkouts; --all reaches
-  the machine. Your own session and recall's own past output are excluded;
+  the machine. Every agent's sessions, unless --provider or RECALL_AGENT names
+  one. Your own session and recall's own past output are excluded;
   --include-self and --include-recall undo that.
-  Every narrowing above, plus any correction or synonym substitution, is
-  printed in the ── footer. If the footer does not mention it, it did not
-  happen.
+  Author "unknown" (shown as unknown sender) is a message whose tool records no
+  sender: the user or an agent. --mine leaves it out and says how many.
+  Apart from the repo scope, every narrowing above, plus any correction or
+  synonym substitution, is printed in the ── footer. If the footer does not
+  mention it, it did not happen.
 
 EXIT CODES
   0 hits   1 ran and matched nothing   2 bad usage   3 archive unreadable

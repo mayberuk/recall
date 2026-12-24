@@ -41,6 +41,7 @@ type tierState struct {
 
 type meta struct {
 	Version     int                  `json:"version"`
+	Decoder     int                  `json:"decoder,omitempty"`
 	Tiers       map[string]tierState `json:"tiers"`
 	Turns       int                  `json:"turns"`
 	Sessions    int                  `json:"sessions"`

@@ -33,6 +33,7 @@ type Hit struct {
 // printed, and the difference is declared in the coverage line.
 type Session struct {
 	ID         string  `json:"id"`
+	Provider   string  `json:"provider,omitempty"`
 	Repo       string  `json:"repo"`
 	Branch     string  `json:"branch,omitempty"`
 	Hits       int     `json:"hits"`
@@ -141,7 +142,7 @@ func (f Find) JSONL() ([]byte, error) {
 	for _, s := range f.Sessions {
 		for _, h := range s.Shown {
 			line, err := JSON(matchLine{
-				Type: "match", Session: s.ID, Repo: s.Repo, Branch: s.Branch,
+				Type: "match", Session: s.ID, Provider: s.Provider, Repo: s.Repo, Branch: s.Branch,
 				Query: f.Query, Hit: h,
 			})
 			if err != nil {
@@ -159,11 +160,12 @@ func (f Find) JSONL() ([]byte, error) {
 }
 
 type matchLine struct {
-	Type    string `json:"type"`
-	Session string `json:"session"`
-	Repo    string `json:"repo,omitempty"`
-	Branch  string `json:"branch,omitempty"`
-	Query   string `json:"query"`
+	Type     string `json:"type"`
+	Session  string `json:"session"`
+	Provider string `json:"provider,omitempty"`
+	Repo     string `json:"repo,omitempty"`
+	Branch   string `json:"branch,omitempty"`
+	Query    string `json:"query"`
 	Hit
 }
 
@@ -236,7 +238,7 @@ func (s Session) write(b *strings.Builder) { s.writeAs(b, false, style.Palette{}
 
 func (s Session) writeAs(b *strings.Builder, brief bool, p style.Palette) {
 	fmt.Fprintf(b, "%s  %s\n", p.Handle(s.ID), strings.Join(nonEmpty(
-		dateRange(s.First, s.Last), s.Repo, s.Branch, s.tally(), agentNote(s.AgentHits),
+		s.Provider, dateRange(s.First, s.Last), s.Repo, s.Branch, s.tally(), agentNote(s.AgentHits),
 	), "  "))
 	if brief {
 		return
@@ -281,7 +283,7 @@ func agentNote(n int) string {
 }
 
 func (h Hit) write(b *strings.Builder, p style.Palette) {
-	tag := string(h.Author)
+	tag := h.Author.Label()
 	if h.Tier != schema.TierConversation {
 		tag = string(h.Tier)
 	}

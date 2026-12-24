@@ -22,6 +22,12 @@ import (
 const (
 	formatVersion = 3
 
+	// decoderVersion counts the rules internal/strip reads a record by. Raise it
+	// when a change keeps a message the archive lacks or names its author
+	// differently: the next update then rereads every transcript on disk. An
+	// archive that records none was written by version 0.
+	decoderVersion = 1
+
 	cursorName    = "cursor"
 	metaName      = "meta.json"
 	checksumsName = "checksums"

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -81,9 +82,11 @@ func parseAuthor(v string) (schema.Author, error) {
 		return schema.AuthorAgent, nil
 	case schema.AuthorSystem:
 		return schema.AuthorSystem, nil
+	case schema.AuthorUnknown:
+		return schema.AuthorUnknown, nil
 	default:
 		return "", fperr.New(fperr.ArgError,
-			"--author takes human, assistant, agent or system, got %q", v)
+			"--author takes human, assistant, agent, system or unknown, got %q", v)
 	}
 }
 
@@ -105,10 +108,10 @@ type filter struct {
 	since   time.Time
 	until   time.Time
 
-	// self is the session doing the asking. Asking what happened before and
-	// getting your own session back is worse than useless, so it is excluded by
-	// default; --include-self clears this.
-	self string
+	// selves are the sessions doing the asking. Asking what happened before and
+	// getting your own session back is worse than useless, so they are excluded
+	// by default; --include-self clears this.
+	selves []string
 
 	// dropRecall drops recall's own recorded command lines and output. The tool
 	// reads the transcripts it is itself recorded in, so its results rank top
@@ -121,10 +124,10 @@ type filter struct {
 	dropped *dropCounts
 }
 
-type drops struct{ self, recall int }
+type drops struct{ self, recall, unknown int }
 
 // dropCounts is drops as the scan's parallel workers bump it.
-type dropCounts struct{ self, recall atomic.Int64 }
+type dropCounts struct{ self, recall, unknown atomic.Int64 }
 
 // snapshot is what the exclusions have removed so far, from every search that was
 // given keep.
@@ -132,12 +135,16 @@ func (f filter) snapshot() drops {
 	if f.dropped == nil {
 		return drops{}
 	}
-	return drops{self: int(f.dropped.self.Load()), recall: int(f.dropped.recall.Load())}
+	return drops{
+		self:    int(f.dropped.self.Load()),
+		recall:  int(f.dropped.recall.Load()),
+		unknown: int(f.dropped.unknown.Load()),
+	}
 }
 
 func (f filter) empty() bool {
 	return f.author == "" && f.branch == "" && f.agent == "" && f.session == "" &&
-		f.since.IsZero() && f.until.IsZero() && f.self == "" && !f.dropRecall
+		f.since.IsZero() && f.until.IsZero() && len(f.selves) == 0 && !f.dropRecall
 }
 
 // keep is the predicate handed to the scanner, or nil when nothing narrows. It
@@ -163,36 +170,47 @@ func (f *filter) again() func(*schema.Turn) bool {
 
 func (f *filter) accepts(dropped *dropCounts) func(*schema.Turn) bool {
 	return func(t *schema.Turn) bool {
-		switch {
-		case f.author != "" && t.Author != f.author:
-			return false
-		case f.branch != "" && !strings.EqualFold(t.Branch, f.branch):
-			return false
-		case f.agent != "" && !strings.Contains(strings.ToLower(t.Agent), strings.ToLower(f.agent)):
-			return false
-		case f.session != "" && !strings.HasPrefix(t.Session, f.session):
-			return false
-		case f.self != "" && t.Session == f.self:
-			dropped.self.Add(1)
-			return false
-		case f.dropRecall && isRecallOutput(t):
-			dropped.recall.Add(1)
-			return false
+		if f.author == "" || t.Author == f.author {
+			return f.admits(t, dropped)
 		}
-		if (f.since.IsZero() && f.until.IsZero()) || t.TS == "" {
-			return true
+		// A message of unknown sender may be the user's own, so leaving it out of
+		// a human-only search is counted: only if nothing else would have.
+		if f.author == schema.AuthorHuman && t.Author == schema.AuthorUnknown && f.admits(t, &dropCounts{}) {
+			dropped.unknown.Add(1)
 		}
-		ts, err := time.Parse(time.RFC3339, t.TS)
-		if err != nil {
-			// An undated turn cannot be placed, and dropping it would be a
-			// false negative produced by a filter it was never tested against.
-			return true
-		}
-		if !f.since.IsZero() && ts.Before(f.since) {
-			return false
-		}
-		return f.until.IsZero() || !ts.After(f.until)
+		return false
 	}
+}
+
+// admits is every test but the author's.
+func (f *filter) admits(t *schema.Turn, dropped *dropCounts) bool {
+	switch {
+	case f.branch != "" && !strings.EqualFold(t.Branch, f.branch):
+		return false
+	case f.agent != "" && !strings.Contains(strings.ToLower(t.Agent), strings.ToLower(f.agent)):
+		return false
+	case f.session != "" && !strings.HasPrefix(t.Session, f.session):
+		return false
+	case slices.Contains(f.selves, t.Session):
+		dropped.self.Add(1)
+		return false
+	case f.dropRecall && isRecallOutput(t):
+		dropped.recall.Add(1)
+		return false
+	}
+	if (f.since.IsZero() && f.until.IsZero()) || t.TS == "" {
+		return true
+	}
+	ts, err := time.Parse(time.RFC3339, t.TS)
+	if err != nil {
+		// An undated turn cannot be placed, and dropping it would be a
+		// false negative produced by a filter it was never tested against.
+		return true
+	}
+	if !f.since.IsZero() && ts.Before(f.since) {
+		return false
+	}
+	return f.until.IsZero() || !ts.After(f.until)
 }
 
 // recallVerbs are the command words that make a shell line a recall invocation.
@@ -261,8 +279,8 @@ func (f filter) limits(scannedTurns, totalTurns int) []render.Limit {
 	}}
 }
 
-// narrowings are the two exclusions recall applies without being asked. They
-// are reported as counts of what was skipped rather than as caps, because that
+// narrowings are the turns left out that the flags do not name. They are
+// reported as counts of what was skipped rather than as caps, because that
 // is the number that tells a caller whether to re-run with them off.
 func (d drops) narrowings() []string {
 	var out []string
@@ -273,6 +291,11 @@ func (d drops) narrowings() []string {
 	if d.recall > 0 {
 		out = append(out, fmt.Sprintf(
 			"%d turns of recall's own commands and output were skipped (--include-recall)", d.recall))
+	}
+	if d.unknown > 0 {
+		out = append(out, fmt.Sprintf(
+			"left out %d %s of unknown sender (--author unknown shows them)",
+			d.unknown, plural(d.unknown, "message", "messages")))
 	}
 	return out
 }

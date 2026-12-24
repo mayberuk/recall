@@ -38,12 +38,13 @@ type Window struct {
 
 // Show is the whole result of `recall show`.
 type Show struct {
-	Verb    string `json:"verb"`
-	Session string `json:"session"`
-	Repo    string `json:"repo,omitempty"`
-	Branch  string `json:"branch,omitempty"`
-	Query   string `json:"query,omitempty"`
-	Anchor  string `json:"anchor"`
+	Verb     string `json:"verb"`
+	Session  string `json:"session"`
+	Provider string `json:"provider,omitempty"`
+	Repo     string `json:"repo,omitempty"`
+	Branch   string `json:"branch,omitempty"`
+	Query    string `json:"query,omitempty"`
+	Anchor   string `json:"anchor"`
 
 	// Turns counts the tiers being shown, so the same session reports 112
 	// without --results and 245 with it. Tiers is printed beside it, because
@@ -71,7 +72,7 @@ func (s Show) JSONL() ([]byte, error) {
 	var b bytes.Buffer
 	for _, w := range s.Windows {
 		for _, t := range w.Turns {
-			line, err := JSON(turnLine{Type: "turn", Session: s.Session, Repo: s.Repo, Branch: s.Branch, Query: s.Query, Turn: t})
+			line, err := JSON(turnLine{Type: "turn", Session: s.Session, Provider: s.Provider, Repo: s.Repo, Branch: s.Branch, Query: s.Query, Turn: t})
 			if err != nil {
 				return nil, err
 			}
@@ -87,11 +88,12 @@ func (s Show) JSONL() ([]byte, error) {
 }
 
 type turnLine struct {
-	Type    string `json:"type"`
-	Session string `json:"session"`
-	Repo    string `json:"repo,omitempty"`
-	Branch  string `json:"branch,omitempty"`
-	Query   string `json:"query,omitempty"`
+	Type     string `json:"type"`
+	Session  string `json:"session"`
+	Provider string `json:"provider,omitempty"`
+	Repo     string `json:"repo,omitempty"`
+	Branch   string `json:"branch,omitempty"`
+	Query    string `json:"query,omitempty"`
 	Turn
 }
 
@@ -108,7 +110,7 @@ const (
 func (s Show) Text() []byte {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s  %s\n", s.pal.Handle(s.Session), strings.Join(nonEmpty(
-		s.Repo, s.Branch, s.turnCount(),
+		s.Provider, s.Repo, s.Branch, s.turnCount(),
 	), "  "))
 	if s.Anchor == AnchorTail && s.Query == "" {
 		b.WriteString("no query given, so this is the end of the session\n")
@@ -148,7 +150,7 @@ func (t Turn) write(b *strings.Builder) {
 	if t.Match {
 		mark = "> "
 	}
-	who := string(t.Author)
+	who := t.Author.Label()
 	if t.Agent != "" {
 		who += "/" + t.Agent
 	}
