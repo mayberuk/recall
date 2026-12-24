@@ -48,40 +48,41 @@ type tierFile struct {
 // It takes no lock. Each file is replaced by rename, so what is opened is always
 // one update's whole file; the order openTier opens them in covers the rest.
 func (g *Group) Open(want ...schema.Tier) (*View, error) {
-	v := &View{}
-	for _, s := range slices.Clone(g.stores) {
+	v := &View{files: make([]*tierFile, 0, len(g.stores)*len(tierFiles))}
+	for i := 0; i < len(g.stores); {
+		s := g.stores[i]
 		// Metadata read before this is read again if it changed, so a tail another
 		// process committed since is not skipped on the strength of an old hint.
 		if s.tailsKnown && s.metaChanged() {
 			s.loadMeta()
 		}
-		files, err := s.openTiers(want)
-		if err != nil {
+		opened := len(v.files)
+		if err := v.openStore(s, want); err != nil {
 			if !g.drop(s, err) {
 				_ = v.Close()
 				return nil, err
 			}
+			for _, f := range v.files[opened:] {
+				_ = f.close()
+			}
+			v.files = v.files[:opened]
 			continue
 		}
-		v.files = append(v.files, files...)
 		v.stores++
+		i++
 	}
 	return v, nil
 }
 
-func (s *Store) openTiers(want []schema.Tier) ([]*tierFile, error) {
-	var out []*tierFile
+func (v *View) openStore(s *Store, want []schema.Tier) error {
 	for _, tier := range filesFor(want) {
 		f, err := s.openTier(tier)
 		if err != nil {
-			for _, o := range out {
-				_ = o.close()
-			}
-			return nil, err
+			return err
 		}
-		out = append(out, f)
+		v.files = append(v.files, f)
 	}
-	return out, nil
+	return nil
 }
 
 // View is Open for this store alone.
