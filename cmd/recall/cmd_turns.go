@@ -4,12 +4,14 @@ import (
 	"flag"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/mayberuk/recall/internal/fperr"
 	"github.com/mayberuk/recall/internal/rank"
 	"github.com/mayberuk/recall/internal/render"
 	"github.com/mayberuk/recall/internal/scan"
 	"github.com/mayberuk/recall/internal/schema"
+	"github.com/mayberuk/recall/internal/style"
 )
 
 // Defaults for `turns`. Five passages is what fits a reply without crowding
@@ -25,6 +27,7 @@ type turnsCmd struct {
 	g     *Globals
 	f     *searchFlags
 	chars int
+	skip  int
 }
 
 func newTurnsCmd() *turnsCmd {
@@ -35,22 +38,29 @@ func newTurnsCmd() *turnsCmd {
 	c.f.Limit = DefaultPassages
 	c.f.bindFor(c.fs, "passages", "session:uuid citations")
 	c.fs.IntVar(&c.chars, "chars", c.chars, "most characters of each turn to quote; 0 for the whole turn")
+	c.fs.IntVar(&c.skip, "skip", c.skip, "without a query: turns to skip, for the next page")
 	return c
 }
 
 func init() {
 	Register("turns", func(args []string) error { return turns(args, os.Stdout) })
-	Describe("turns", "<query>", "the passages themselves, ranked across every session at once",
+	Describe("turns", "[query]", "the passages themselves, ranked across every session; without a query, turns oldest first",
 		newTurnsCmd().fs,
 		`recall turns "why did we pick bitrise"`,
 		"recall turns agvtool --all --limit 3",
-		"recall turns codepush --author human --since 1m")
+		"recall turns codepush --author human --since 1m",
+		"recall turns --session 5fd86b00 --mine",
+		"recall turns --mine --since 2026-08-01T09:00 --until 2026-08-01T12:00")
 }
 
 // turns answers with the passage instead of the session. find, then choosing,
 // then show is three round trips for one question, and an agent that pays
 // context per attempt abandons after about two.
-func turns(args []string, out io.Writer) error {
+func turns(args []string, out io.Writer) error { return turnsPaged(args, out, nil) }
+
+// turnsPaged is turns with the caller's own wording for a listing's next page;
+// nil names the CLI command.
+func turnsPaged(args []string, out io.Writer, nextPage func(c *turnsCmd, skip int) string) error {
 	c := newTurnsCmd()
 	g, f := c.g, c.f
 	words, err := parseArgs(c.fs, args)
@@ -66,9 +76,18 @@ func turns(args []string, out io.Writer) error {
 	if c.chars < 0 {
 		return fperr.New(fperr.ArgError, "--chars cannot be negative, got %d", c.chars)
 	}
-	q, err := queryOf(words, "turns")
-	if err != nil {
-		return err
+	if c.skip < 0 {
+		return fperr.New(fperr.ArgError, "--skip cannot be negative, got %d", c.skip)
+	}
+	q := strings.TrimSpace(strings.Join(words, " "))
+	if q == "" {
+		if nextPage == nil {
+			nextPage = (*turnsCmd).nextCommand
+		}
+		return c.list(out, func(skip int) string { return nextPage(c, skip) })
+	}
+	if c.skip > 0 {
+		return fperr.New(fperr.ArgError, "--skip pages a listing without a query; with one, raise --limit")
 	}
 
 	sc := scopeOf(f)
@@ -121,31 +140,26 @@ func turns(args []string, out io.Writer) error {
 			}
 		}
 		view.Coverage = corp.coverageOf(s.scan, f, s.skipped, limits, s.notes...)
-		switch {
-		case g.Format == FormatJSON:
-			return render.JSON(view)
-		case g.Format == FormatJSONL:
-			return view.JSONL()
-		case f.IDs:
-			return view.IDs(), nil
-		case f.Brief:
-			return render.WithSize(view.WithPalette(pal).Brief()), nil
-		default:
-			return render.WithSize(view.WithPalette(pal).Text()), nil
-		}
+		return c.render(view, pal)
 	}
 
-	// Quoted passages are the bulkiest thing recall prints, so a budget buys
-	// shorter quotes first and fewer of them second — a caller that named a
-	// budget wants an answer that fits, not a refusal.
-	body, err := build(f.Limit, c.chars, false)
+	return c.emit(out, build, func() int { return len(view.Passages) })
+}
+
+// emit renders at the caller's limits and, over --budget, at smaller ones.
+// Quoted passages are the bulkiest thing recall prints, so a budget buys
+// shorter quotes first and fewer of them second — a caller that named a budget
+// wants an answer that fits, not a refusal.
+func (c *turnsCmd) emit(out io.Writer, build func(limit, chars int, shaped bool) ([]byte, error), shown func() int) error {
+	g, limit := c.g, c.f.Limit
+	body, err := build(limit, c.chars, false)
 	if err != nil {
 		return err
 	}
 	if g.Budget > 0 {
 		for _, attempt := range []struct{ limit, chars int }{
-			{f.Limit, DefaultChars / 2},
-			{max(f.Limit/2, 1), DefaultChars / 2},
+			{limit, DefaultChars / 2},
+			{max(limit/2, 1), DefaultChars / 2},
 			{1, DefaultChars / 2},
 		} {
 			if int64(len(body)) <= g.Cap() {
@@ -160,10 +174,25 @@ func turns(args []string, out io.Writer) error {
 	if err := render.Emit(out, body, g.MaxBytes); err != nil {
 		return err
 	}
-	if len(view.Passages) == 0 {
+	if shown() == 0 {
 		return fperr.New(fperr.NoHits, "no turns")
 	}
 	return nil
+}
+
+func (c *turnsCmd) render(view render.Turns, pal style.Palette) ([]byte, error) {
+	switch {
+	case c.g.Format == FormatJSON:
+		return render.JSON(view)
+	case c.g.Format == FormatJSONL:
+		return view.JSONL()
+	case c.f.IDs:
+		return view.IDs(), nil
+	case c.f.Brief:
+		return render.WithSize(view.WithPalette(pal).Brief()), nil
+	default:
+		return render.WithSize(view.WithPalette(pal).Text()), nil
+	}
 }
 
 func passageOf(t schema.Turn, p rank.Passage, chars int) render.Passage {

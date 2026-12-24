@@ -56,6 +56,9 @@ type Query struct {
 	// figure most callers never ask for.
 	CountWords bool
 
+	// ListAll keeps every turn in scope when Text holds no term, for a listing.
+	ListAll bool
+
 	// PerTurn returns one hit per matched turn, standing for all of its matches
 	// (see schema.Hit.Count), instead of one hit per match. Ranking needs only
 	// the count and the best match, and a broad query matched 8.1M times in 203k

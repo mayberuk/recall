@@ -203,7 +203,7 @@ func writeElsewhere(b *strings.Builder, query string, elsewhere []Elsewhere, p s
 			e.Repo, e.Hits, plural(e.Hits, "hit", "hits"), e.Sessions, plural(e.Sessions, "session", "sessions"))
 	}
 	// a line the reader is meant to retype, so it carries the handle attribute
-	fmt.Fprintf(b, "run: %s\n", p.Handle("recall find "+shellArg(query)+" --all"))
+	fmt.Fprintf(b, "run: %s\n", p.Handle("recall find "+ShellArg(query)+" --all"))
 }
 
 func writeTerms(b *strings.Builder, terms []Term, p style.Palette) {
@@ -358,10 +358,17 @@ func nonEmpty(vals ...string) []string {
 
 func quote(s string) string { return `"` + s + `"` }
 
-// shellArg quotes a query for the copy-pasteable next command, so a suggestion
-// containing spaces is one argument when it is pasted back.
-func shellArg(s string) string {
-	if s != "" && !strings.ContainsAny(s, " \t'\"\\$`") {
+// ShellArg quotes s so that a suggested command pasted into a shell passes it
+// as one argument. It lists what is safe bare, because a list of what is not
+// safe is easy to leave short.
+func ShellArg(s string) string {
+	bare := s != ""
+	for i := 0; bare && i < len(s); i++ {
+		c := s[i]
+		bare = c >= 0x80 || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+			strings.IndexByte("-_./:,@%+", c) >= 0
+	}
+	if bare {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"

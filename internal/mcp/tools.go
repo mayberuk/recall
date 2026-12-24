@@ -54,7 +54,7 @@ func registerTools(s *mcpsdk.Server, c *calls) {
 		tool(toolShow, "recall show", "recover what was concluded, with the turns around it"),
 		serialized(c, c.searcher.Show))
 	mcpsdk.AddTool(s,
-		tool(toolTurns, "recall turns", "the passages themselves, ranked across every session at once"),
+		tool(toolTurns, "recall turns", "the passages themselves, ranked across every session; without a query, turns oldest first"),
 		serialized(c, c.searcher.Turns))
 	mcpsdk.AddTool(s,
 		tool(toolWhen, "recall when", "place a topic in time: first said, last said, and the months between"),

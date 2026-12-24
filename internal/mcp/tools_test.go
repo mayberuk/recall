@@ -348,7 +348,7 @@ func description(t *testing.T, props map[string]any, name string) string {
 	return text
 }
 
-func TestSearchingToolsTakeTheCLIsFlagsWithOnlyTheQueryRequired(t *testing.T) {
+func TestSearchingToolsTakeTheCLIsFlagsAndTurnsNeedsNoQuery(t *testing.T) {
 	res := listTools(t, serve(t, &fakeSearcher{}))
 
 	// Every flag a searching verb binds, in its wire spelling.
@@ -366,8 +366,13 @@ func TestSearchingToolsTakeTheCLIsFlagsWithOnlyTheQueryRequired(t *testing.T) {
 				t.Errorf("%s: input schema has no %q property", name, field)
 			}
 		}
-		if got := schemaRequired(t, name+" input", in); !slices.Equal(got, []string{"query"}) {
-			t.Errorf("%s: required = %v, want [query]", name, got)
+		required := []string{"query"}
+		if name == "recall_turns" {
+			// turns lists without one.
+			required = nil
+		}
+		if got := schemaRequired(t, name+" input", in); !slices.Equal(got, required) {
+			t.Errorf("%s: required = %v, want %v", name, got, required)
 		}
 	}
 }
@@ -384,7 +389,7 @@ func TestInputSchemaDescriptionsAreTheCLIsOwnHelpStrings(t *testing.T) {
 		"exact":     "match terms literally, without stem expansion",
 		"all_terms": "require every term, returning nothing rather than the best partial match",
 		"hits":      "most matched turns to show per session",
-		"since":     "only turns at or after this: 2w, 3d, 12h or a date",
+		"since":     "only turns at or after this: 2w, 3d, 12h, 45min, a date, or a UTC time like 2026-08-01T09:30",
 		"no_update": "search the archive as it stands, skipping the refresh from disk",
 	} {
 		if got := description(t, props, field); got != want {

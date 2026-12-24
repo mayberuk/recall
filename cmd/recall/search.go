@@ -76,7 +76,7 @@ func (s *searchFlags) bind(fs *flag.FlagSet) { s.bindFor(fs, "sessions", "sessio
 
 func (s *searchFlags) bindFor(fs *flag.FlagSet, unit, ids string) {
 	s.SearchFlags.Bind(fs)
-	fs.BoolVar(&s.Mine, "mine", s.Mine, "only turns you typed (the same as --author human)")
+	fs.BoolVar(&s.Mine, "mine", s.Mine, "only turns you typed, not yet those sent through RuCode (the same as --author human)")
 	fs.BoolVar(&s.Exact, "exact", s.Exact, "match terms literally, without stem expansion")
 	fs.BoolVar(&s.AllTerms, "all-terms", s.AllTerms, "require every term, returning nothing rather than the best partial match")
 	fs.Var(&s.Not, "not", "skip turns carrying this term; repeatable")
@@ -87,15 +87,18 @@ func (s *searchFlags) bindFor(fs *flag.FlagSet, unit, ids string) {
 	fs.StringVar(&s.Author, "author", s.Author, "only turns by human, assistant, agent or system")
 	fs.StringVar(&s.Branch, "branch", s.Branch, "only turns recorded on this git branch")
 	fs.StringVar(&s.Agent, "agent", s.Agent, "only turns from a subagent whose name contains this")
-	fs.StringVar(&s.Session, "session", s.Session, "only this session, by id or unique prefix")
-	fs.StringVar(&s.Since, "since", s.Since, "only turns at or after this: 2w, 3d, 12h or a date")
-	fs.StringVar(&s.Until, "until", s.Until, "only turns at or before this: 2w, 3d, 12h or a date")
+	fs.StringVar(&s.Session, "session", s.Session, "only this session, by id or unique prefix; or a RuCode thread id or link, for all its sessions")
+	fs.StringVar(&s.Since, "since", s.Since, "only turns at or after this: 2w, 3d, 12h, 45min, a date, or a UTC time like 2026-08-01T09:30")
+	fs.StringVar(&s.Until, "until", s.Until, "only turns at or before this: 2w, 3d, 12h, 45min, a date, or a UTC time like 2026-08-01T09:30")
 	fs.BoolVar(&s.IncludeSelf, "include-self", s.IncludeSelf, "include the session asking the question")
 	fs.BoolVar(&s.IncludeRecall, "include-recall", s.IncludeRecall, "include recall's own recorded commands and output")
 	fs.BoolVar(&s.Brief, "brief", s.Brief, "one line per session, no snippets")
 	fs.BoolVar(&s.IDs, "ids", s.IDs, "print "+ids+" only, one per line")
 	fs.BoolVar(&s.Words, "words", s.Words, "also count the words scanned, and the lines with them — a second pass over the scanned bytes")
 }
+
+// clock is a variable so that a test can move the instant ages count back from.
+var clock = time.Now
 
 func (s *searchFlags) check() error {
 	if s.Limit <= 0 {
@@ -109,7 +112,7 @@ func (s *searchFlags) check() error {
 	default:
 		return fperr.New(fperr.ArgError, "--sort takes recent, concentration or chronological, got %q", s.Sort)
 	}
-	return s.buildFilter(time.Now())
+	return s.buildFilter(clock())
 }
 
 // buildFilter resolves the flags into the one predicate the scanner applies.
@@ -189,7 +192,8 @@ func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 func queryOf(words []string, verb string) (string, error) {
 	q := strings.TrimSpace(strings.Join(words, " "))
 	if q == "" {
-		return "", fperr.New(fperr.ArgError, "%s needs something to look for, e.g. `recall %s agvtool`", verb, verb)
+		return "", fperr.New(fperr.ArgError,
+			"%s needs something to look for, e.g. `recall %s agvtool` — to list turns without a search: `recall turns --session 5fd86b00 --mine`", verb, verb)
 	}
 	return q, nil
 }
@@ -223,6 +227,9 @@ type corpus struct {
 	// refreshedAgo is how stale the archive is in words. With --no-update in the
 	// mix a caller otherwise cannot tell whether it is reading current data.
 	refreshedAgo string
+
+	// threadNote says which sessions a RuCode thread id stood for.
+	threadNote string
 
 	// startedAt is set on the first line of openCorpus, so the elapsed figure
 	// the stats footer reports covers the archive refresh, the load, every
@@ -443,6 +450,9 @@ type searched struct {
 // comes from — skipping it would report an answer the caller's own repo
 // holds as merely "found elsewhere".
 func (c *corpus) search(q string, f *searchFlags, mode rank.Mode) (searched, error) {
+	if err := c.filterThread(f); err != nil {
+		return searched{}, err
+	}
 	res, hits, err := scan.SearchSource(c.src, scan.Query{
 		Text:       q,
 		Tiers:      c.tiers,
@@ -565,16 +575,7 @@ func (c *corpus) betterElsewhere(q string, f *searchFlags, s searched) ([]string
 	}
 	return []string{fmt.Sprintf(
 		"turns elsewhere on this machine carry %d of the %d terms, against %d here — run: recall find %s --all",
-		wide.Match.Required, wide.Match.Total, s.scan.Match.Required, shellArg(q))}, nil
-}
-
-// shellArg quotes a suggested command's query so pasting it back is one
-// argument.
-func shellArg(s string) string {
-	if s != "" && !strings.ContainsAny(s, " \t'\"\\$`") {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+		wide.Match.Required, wide.Match.Total, s.scan.Match.Required, render.ShellArg(q))}, nil
 }
 
 func displayRepo(id string) string {
@@ -641,6 +642,9 @@ func (c *corpus) notes(f *searchFlags, skipped drops) []string {
 	var out []string
 	if f != nil {
 		out = append(out, skipped.narrowings()...)
+	}
+	if c.threadNote != "" {
+		out = append(out, c.threadNote)
 	}
 	if len(c.unknown) > 0 {
 		out = append(out, fmt.Sprintf(

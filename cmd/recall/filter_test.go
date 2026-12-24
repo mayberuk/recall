@@ -25,6 +25,11 @@ func TestParseWhenReadsRelativeAgesAndDates(t *testing.T) {
 		{"1y", now.Add(-365 * 24 * time.Hour)},
 		{"2026-08-01", time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)},
 		{"2026-08-01T09:30:00Z", time.Date(2026, 8, 1, 9, 30, 0, 0, time.UTC)},
+		{"2026-08-01T09:30", time.Date(2026, 8, 1, 9, 30, 0, 0, time.UTC)},
+		{"2026-08-01T09:30Z", time.Date(2026, 8, 1, 9, 30, 0, 0, time.UTC)},
+		{"2026-08-01T09:30-05:00", time.Date(2026, 8, 1, 14, 30, 0, 0, time.UTC)},
+		{"2026-08-01 09:30:15", time.Date(2026, 8, 1, 9, 30, 15, 0, time.UTC)},
+		{"45min", now.Add(-45 * time.Minute)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.in, func(t *testing.T) {
@@ -341,6 +346,17 @@ func TestLimitsNamesEveryNarrowingFlagThatWasSet(t *testing.T) {
 	}
 	if got[0].Shown != 3 || got[0].Total != 10 {
 		t.Errorf("Shown/Total = %d/%d, want 3/10", got[0].Shown, got[0].Total)
+	}
+}
+
+func TestLimitsKeepsTheTimeOfDayInUTC(t *testing.T) {
+	f := filter{
+		since: time.Date(2026, 8, 1, 9, 30, 0, 0, time.FixedZone("CDT", -5*60*60)),
+		until: time.Date(2026, 8, 2, 0, 0, 0, 0, time.UTC),
+	}
+	got := f.limits(3, 10)
+	if want := "--since 2026-08-01T14:30 --until 2026-08-02"; len(got) != 1 || got[0].Flag != want {
+		t.Errorf("limits() = %v, want one Limit reading %q", got, want)
 	}
 }
 

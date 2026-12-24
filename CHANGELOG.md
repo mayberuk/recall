@@ -6,8 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **`recall turns` with no query lists turns in time order**, oldest first, filtered by `--session`,
+  `--since`, `--until`, `--mine` and the other narrowing flags, with `--skip` for the next page.
+  `--mine` does not yet cover messages sent through RuCode. MCP
+  `recall_turns` no longer requires `query`.
+- **A RuCode thread id or `t3-thread://` link works wherever a session id does**: `show`, `recap`,
+  `resume`, `--session` and the MCP equivalents. Ids starting `thread:`, `mcp:`, `import:`,
+  `codex-run:` or `workflow:` and `[title](t3-thread://…)` links count too. `--session` matches all the thread's sessions; the
+  others use the newest archived one and name the rest. It asks `t3 thread show`, and needs a RuCode
+  release that reports `sessionIds`.
+- **The command you ran ranks above searches for it.** With `--tools`, a tool call whose every
+  match sits inside a search (`rg`, `grep`, `git log -S`, `find -name`, `recall`, the Grep and Glob
+  tools and the like) ranks lower. Nothing is hidden and no count changes.
+- **`--since` and `--until` take a time of day** (`2026-08-01T09:30`, UTC) and ages in minutes
+  (`45min`).
+
 ### Changed
 
+- **The footer prints the date of a `--since` or `--until` age in UTC**, no longer in local time.
 - **Memory no longer grows with the archive.** Every command used to read whole tier files into
   memory; now a pass reads 256 KB blocks into buffers it reuses, keeps 80 bytes for each matching
   turn, and reads back the text of only the turns it prints. Answers are unchanged, byte for byte,
@@ -52,6 +70,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A suggested command survives the shell.** A query or flag value holding `;`, `&`, `|`,
+  parentheses, a glob or a newline is now quoted.
 - **A build of a store with one very long transcript no longer holds every other one in memory
   while it waits.**
 - **Skipped turns are counted once.** A search that found nothing, or not everything, reads the

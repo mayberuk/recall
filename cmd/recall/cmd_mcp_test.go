@@ -615,7 +615,7 @@ func TestASearchThatMatchesNothingIsAnEmptyAnswerNotAFailure(t *testing.T) {
 		t.Error("the empty answer carries no coverage block, which is the whole point of returning it")
 	}
 
-	turns, err := s.Turns(ctx, mcp.TurnsArgs{SearchArgs: mcp.SearchArgs{Query: miss, All: true}})
+	turns, err := s.Turns(ctx, mcp.TurnsArgs{Query: miss, SearchArgs: mcp.SearchArgs{All: true}})
 	if err != nil {
 		t.Fatalf("turns with no hits returned an error: %v", err)
 	}
@@ -1140,7 +1140,7 @@ func TestEveryToolsStructuredContentValidatesAgainstItsOwnOutputSchema(t *testin
 	// working directory.
 	calls := map[string]any{
 		toolFind:  mcp.FindArgs{SearchArgs: mcp.SearchArgs{Query: fixtures.NeedleConversation, All: true}},
-		toolTurns: mcp.TurnsArgs{SearchArgs: mcp.SearchArgs{Query: fixtures.NeedleConversation, All: true}},
+		toolTurns: mcp.TurnsArgs{Query: fixtures.NeedleConversation, SearchArgs: mcp.SearchArgs{All: true}},
 		toolShow:  mcp.ShowArgs{Session: fixtures.SessNeedle},
 		toolWhen:  mcp.WhenArgs{SearchArgs: mcp.SearchArgs{Query: fixtures.NeedleConversation, All: true}},
 		toolGuide: mcp.GuideArgs{},

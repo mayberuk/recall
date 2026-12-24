@@ -37,6 +37,7 @@ them are what you came back for.
 |---|---|
 | which session was that | `recall find <query>` |
 | what did we conclude | `recall turns <query>` |
+| what did I type, in one session or one morning | `recall turns --session <id> --mine` |
 | what was said around it | `recall show <session> [query]` |
 | when did this come up | `recall when <query>` |
 | where did that session leave off | `recall recap [session]` |
@@ -70,10 +71,28 @@ The passages themselves, ranked across every session at once rather than session
 it when you want the answer, not the session that holds it. A turn's own worth leads the ranking;
 the session's concentration breaks ties.
 
+To find a command you once ran, add `--tools`. A tool call whose every match sits inside a search
+(`rg`, `grep`, `ag`, `ack`, `ast-grep`, `git grep`, `git log -S/-G/--grep`, `find -name`, `recall`,
+or an agent's own search tools) ranks below a call that ran the command. Nothing is hidden and no
+count changes. Each segment of a chained command is judged alone, so `gh pr create | grep url` still
+counts as running `gh pr create`.
+
 ```
 recall turns "why did we pick bitrise"
 recall turns agvtool --all --limit 3
 recall turns codepush --author human --since 1m
+```
+
+With no query, `turns` lists the matching turns in time order, oldest first. Give it at least one of
+`--session`, `--since` or `--until`; `--mine`, `--author`, `--branch`, `--agent`, `--tools`,
+`--results`, `--limit` and `--chars` apply as usual. When more turns remain, the footer prints the
+command for the next page (`--skip N`). Over MCP, leave `query` out of `recall_turns` and pass
+`skip`. Each page is read from the archive as it is at that moment, so turns archived in between can
+shift the next page.
+
+```
+recall turns --session 5fd86b00 --mine
+recall turns --mine --since 2026-08-01T09:00 --until 2026-08-01T12:00
 ```
 
 ### `recall show`
@@ -213,6 +232,16 @@ any machine.
 
 Session ids match on **any unique prefix**, so `recall show 5fd86b00` is enough.
 
+Wherever a session is named (`show`, `recap`, `resume`, `--session` and the MCP equivalents), a
+RuCode thread id works too: a full UUID, or one starting `thread:`, `mcp:`, `import:`, `codex-run:`
+or `workflow:`, written as RuCode wrote it (`%3A` stays). So does a
+`t3-thread://v2/<environment>/<thread>` link, alone or as `[title](link)`. recall tries it as a
+session first; if nothing matches, it asks `t3 thread show` for the thread's sessions. `--session`
+matches all of them, while `show`, `recap` and `resume` use the newest one in the archive and name
+the others. This needs `t3` (on `PATH` or under `~/.t3/runtime/versions`) and a RuCode release
+that reports a thread's `sessionIds`. A thread t3 does not know may be on another machine, where
+RuCode's `t3_thread_read` can read it.
+
 ## What is searched, and what is not
 
 By default recall reads **conversation only**: what you and your agent said to each other. That is
@@ -222,7 +251,7 @@ output stored twice and thinking-block signatures.
 | Flag | Adds |
 |---|---|
 | `--results` | tool output |
-| `--tools` | tool invocation lines |
+| `--tools` | tool invocation lines; a call that only searched for your words ranks below the one that ran them |
 | `--all` | every repo on the machine, not just this one |
 | `--include-self` | the session asking the question |
 | `--include-recall` | recall's own recorded commands and output |
@@ -260,7 +289,7 @@ These apply to `find`, `turns` and `when`.
 |---|---|
 | `--since`, `--until` | `2w`, `3d`, `12h` or a date |
 | `--author` | `human`, `assistant`, `agent` or `system` |
-| `--mine` | only turns you typed; the same as `--author human` |
+| `--mine` | only turns you typed; the same as `--author human`. Messages you sent through RuCode are not covered yet |
 | `--agent` | only turns from a subagent whose name contains this |
 | `--branch` | only turns recorded on this git branch |
 | `--repo` | search this repo identity instead of the current one |

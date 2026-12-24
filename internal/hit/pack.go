@@ -120,6 +120,9 @@ func (in *Interner) pack(r *Record, t *schema.Turn, at int64, m Match) {
 		Terms:   uint16(min(m.Terms, 1<<16-1)),
 	}
 	r.SetKind(m.Kind)
+	if m.SearchOnly {
+		r.flags |= searchOnly
+	}
 	if !packUUID(&r.id, t.UUID) {
 		r.flags |= namedID
 		r.id = [16]byte{}
