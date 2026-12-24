@@ -663,6 +663,8 @@ func (p *pair) runWith(t *testing.T, binary, archive, dir string, args []string,
 		"NO_COLOR=1",
 		"TERM=dumb",
 		"COLUMNS=100",
+		// The baseline prints an age's footer date in local time, this tree in UTC.
+		"TZ=UTC",
 		// Pinned rather than left to the ambient environment: running this suite
 		// from inside a Codex or Cursor session would otherwise leak that agent
 		// identity into the head binary alone, which the baseline predates and
@@ -850,7 +852,7 @@ func build() (*pair, string, error) {
 		cmd.Env = append(os.Environ(),
 			"HOME="+p.home, "RECALL_HOME="+w.archive,
 			"XDG_DATA_HOME=", "CLAUDE_PROJECTS_DIR=", "CLAUDE_CODE_SESSION_ID=", "NO_COLOR=1",
-			"RECALL_AGENT=claude-code")
+			"RECALL_AGENT=claude-code", "TZ=UTC")
 		// Exit 1 is a clean miss, which is the expected answer here.
 		if out, err := cmd.CombinedOutput(); err != nil {
 			if exit, isExit := err.(*exec.ExitError); !isExit || exit.ExitCode() != 1 {

@@ -25,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **The footer prints the date of a `--since` or `--until` age in UTC**, no longer in local time.
 - **Memory no longer grows with the archive.** Every command used to read whole tier files into
   memory; now a pass reads 256 KB blocks into buffers it reuses, keeps 80 bytes for each matching
   turn, and reads back the text of only the turns it prints. Answers are unchanged, byte for byte,
