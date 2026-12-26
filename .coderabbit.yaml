@@ -1,0 +1,10 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+reviews:
+  profile: quiet
+  auto_review:
+    # The free open-source plan allows few reviews an hour, so each pull request gets one when it
+    # leaves draft. Ask for another with `@coderabbitai review`.
+    drafts: false
+    auto_incremental_review: false
+    ignore_usernames:
+      - "dependabot[bot]"
