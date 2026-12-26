@@ -2,21 +2,50 @@ name: ci
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+    outputs:
+      docs: ${{ steps.plan.outputs.docs }}
+      code: ${{ steps.plan.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/plan.sh | tee -a "$GITHUB_OUTPUT"
+
   test:
+    needs: plan
+    if: needs.plan.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
         # 1.25 is the floor go.mod declares; stable is whatever setup-go
         # currently resolves that alias to, so this never needs a bump for a
-        # Go release this repo didn't ask for.
-        go: ['1.25', stable]
+        # Go release this repo didn't ask for. The coverage job is the plain
+        # run on 1.25.
+        include:
+          - { os: ubuntu-latest, go: '1.25', race: '-race' }
+          - { os: ubuntu-latest, go: stable }
+          - { os: macos-latest, go: stable }
+          - { os: macos-latest, go: stable, race: '-race' }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -25,18 +54,12 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go }}
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: ${{ runner.os }}-go${{ matrix.go }}-${{ hashFiles('**/go.sum') }}
-          restore-keys: |
-            ${{ runner.os }}-go${{ matrix.go }}-
-      - run: go test -count=1 ./...
-      - run: go test -race -count=1 ./...
+      - run: go test ${{ matrix.race }} -count=1 ./...
 
+  # Tests read the README, SECURITY.md and the site, so this runs for a documentation change too.
   coverage:
+    needs: plan
+    if: needs.plan.outputs.docs == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -45,14 +68,6 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: '1.25'
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: ${{ runner.os }}-go1.25-${{ hashFiles('**/go.sum') }}
-          restore-keys: |
-            ${{ runner.os }}-go1.25-
       - run: go test -count=1 -coverprofile=coverage.out ./...
       - run: ./scripts/coverage-gate.sh coverage.out
 
@@ -62,20 +77,14 @@ jobs:
   # supported release would report them forever. staticcheck likewise tracks
   # current Go. Compatibility with the floor is the test matrix's job.
   quality:
+    needs: plan
+    if: needs.plan.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: stable
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: ${{ runner.os }}-go-stable-${{ hashFiles('**/go.sum') }}
-          restore-keys: |
-            ${{ runner.os }}-go-stable-
       - name: gofmt
         run: |
           fmt_out="$(gofmt -l .)"
@@ -98,41 +107,21 @@ jobs:
       - run: ./scripts/deps-gate.sh
 
   build:
+    needs: plan
+    if: needs.plan.outputs.code == 'true'
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - goos: linux
-            goarch: amd64
-          - goos: linux
-            goarch: arm64
-          - goos: darwin
-            goarch: amd64
-          - goos: darwin
-            goarch: arm64
-          - goos: windows
-            goarch: amd64
-          - goos: windows
-            goarch: arm64
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: '1.25'
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: ${{ runner.os }}-go1.25-${{ hashFiles('**/go.sum') }}
-          restore-keys: |
-            ${{ runner.os }}-go1.25-
       - env:
           CGO_ENABLED: 0
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-        run: go build -o /tmp/recall-${{ matrix.goos }}-${{ matrix.goarch }} ./cmd/recall
+        run: |
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            echo "$target"
+            GOOS=${target%/*} GOARCH=${target#*/} go build -o /dev/null ./cmd/recall
+          done
 
   # Both harnesses here build an older binary from a tag. The differential one
   # requires byte-identical output from this tree; the memory one requires that
@@ -140,6 +129,8 @@ jobs:
   # makes them run at all: the default single-commit checkout carries no tags, so
   # the ref would not resolve and they would skip while reporting success.
   differential:
+    needs: plan
+    if: needs.plan.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -148,14 +139,6 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: '1.25'
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: ${{ runner.os }}-go1.25-${{ hashFiles('**/go.sum') }}
-          restore-keys: |
-            ${{ runner.os }}-go1.25-
       - name: output is byte-identical to the baseline
         run: |
           # Without pipefail the `if` reads tee's status, not go test's, and
@@ -178,20 +161,14 @@ jobs:
           fi
 
   bench:
+    needs: plan
+    if: needs.plan.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: '1.25'
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: ${{ runner.os }}-go1.25-${{ hashFiles('**/go.sum') }}
-          restore-keys: |
-            ${{ runner.os }}-go1.25-
       - name: micro-benchmarks vs. baseline (allocation regression only)
         run: |
           set -o pipefail
@@ -206,3 +183,31 @@ jobs:
             fi
             exit "$status"
           fi
+
+  # The one check the branch ruleset requires. It must be always(), not !cancelled():
+  # a skipped required check counts as passed.
+  ci-ok:
+    if: always()
+    needs: [plan, test, coverage, quality, build, differential, bench]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - name: Require every job the plan asked for
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e '.plan.outputs as $plan | all(to_entries[];
+            .value.result == "success" or (.value.result == "skipped"
+              and $plan[if .key == "coverage" then "docs" else "code" end] == "false"))' <<<"$NEEDS" >/dev/null
+      # Forks and dependabot get a read-only token, so main runs in full after their merges.
+      - uses: actions/checkout@v7
+        if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+      - name: Record the tested tree
+        if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash .github/scripts/tested-tree.sh record

@@ -20,7 +20,8 @@ make cross                          # 8 targets, incl. the two with no assembly 
 
 Before opening a PR, all of: `gofmt -l .` (empty), `go vet ./...`, `staticcheck ./...`,
 `go mod tidy -diff`, `./scripts/deps-gate.sh`, `./scripts/coverage-gate.sh`, `make bench-compare`.
-CI runs exactly these.
+CI runs these plus the tests, and merging needs its final `ci-ok` check to pass. `.github/scripts/plan.sh`
+picks the jobs a change needs.
 
 ## Hard boundaries
 
