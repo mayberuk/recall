@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://cubic.dev/schema/cubic-repository-config.schema.json
+version: 1
+reviews:
+  # One review when a pull request leaves draft. Ask for another with `@cubic-dev-ai review`.
+  check_drafts: false
+  incremental_commits: false
+  auto_approve_behavior: disabled
+  auto_approve: disabled
+  ultrareview: disabled
+pr_descriptions:
+  generate: false
+  cubic_review_link: false
+issues:
+  fix_with_cubic_buttons: false
+  pr_comment_fixes: false
+  auto_fix: "off"
