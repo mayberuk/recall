@@ -90,27 +90,26 @@ func plan(src source, marks, mtimes map[string]int64) action {
 // order.
 func (s *Store) list() (out []source, unread []string, err error) {
 	for folder, root := range append([]string{s.root}, s.extra...) {
-		found, err := s.listRoot(folder, root)
-		switch {
-		case err == nil:
-			out = append(out, found...)
-		case folder == 0:
+		found, failed, err := s.listRoot(folder, root)
+		if err != nil && folder == 0 {
 			return nil, nil, err
-		default:
-			unread = append(unread, root)
 		}
+		out = append(out, found...)
+		unread = append(unread, failed...)
 	}
 	slices.SortFunc(out, func(a, b source) int { return strings.Compare(a.rel, b.rel) })
 	return out, unread, nil
 }
 
-func (s *Store) listRoot(folder int, root string) ([]source, error) {
+// listRoot returns what it could walk even when it also returns an error, with
+// the paths it could not.
+func (s *Store) listRoot(folder int, root string) (out []source, failed []string, err error) {
 	tops, err := os.ReadDir(root)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, fperr.New(fperr.CorpusUnreadable, "cannot read %s: %v", root, err)
+		return nil, []string{root}, fperr.New(fperr.CorpusUnreadable, "cannot read %s: %v", root, err)
 	}
 
 	found := make([][]source, len(tops))
@@ -119,15 +118,17 @@ func (s *Store) listRoot(folder int, root string) ([]source, error) {
 		found[i], errs[i] = s.walkTop(folder, root, tops[i])
 	})
 
-	var out []source
 	for i := range found {
 		if errs[i] != nil {
-			return nil, fperr.New(fperr.CorpusUnreadable, "cannot walk %s: %v",
-				filepath.Join(root, tops[i].Name()), errs[i])
+			path := filepath.Join(root, tops[i].Name())
+			failed = append(failed, path)
+			if err == nil {
+				err = fperr.New(fperr.CorpusUnreadable, "cannot walk %s: %v", path, errs[i])
+			}
 		}
 		out = append(out, found[i]...)
 	}
-	return out, nil
+	return out, failed, err
 }
 
 // walkTop collects the files to archive under one immediate child of a root.
@@ -327,7 +328,8 @@ func (s *Store) update() (Result, error) {
 				return nil
 			}
 			res.Unreadable = append(res.Unreadable, j.src.rel)
-			if in.owed[j.src.rel] {
+			// A failed output gets no mark: an empty one would then count as read.
+			if in.owed[j.src.rel] || j.src.document {
 				return nil
 			}
 		} else if in.reread && j.from == 0 {
@@ -1173,7 +1175,7 @@ func (s *Store) readDocument(src source, push func(batch) bool) bool {
 	case errors.Is(err, fs.ErrNotExist):
 		res.err = fperr.New(fperr.SourceVanished, "no such file: %s", src.path)
 	case err != nil:
-		res.err, res.mark = err, 0
+		res.err = err
 	}
 	out.done = res
 	return push(out)

@@ -150,3 +150,15 @@ func TestExtraRootsAreEachRealDirectoryOnceAndNeverTheMainOne(t *testing.T) {
 		t.Errorf("ExtraRoots = %q, want only %q", got, second)
 	}
 }
+
+func TestADocumentOfAMovedSessionTakesTheDirectoryItMovedTo(t *testing.T) {
+	root := t.TempDir()
+	put(t, filepath.Join(root, "-w-app", "s1.jsonl"),
+		`{"type":"user","sessionId":"s1","relocatedCwd":"/w/moved","gitBranch":"topic"}`+"\n")
+	put(t, filepath.Join(root, "-w-app", "s1", "tool-results", "a.txt"), "out")
+
+	got := documentTurns(t, root, "-w-app/s1/tool-results/a.txt")
+	if len(got) != 1 || got[0].CWD != "/w/moved" || got[0].Branch != "topic" {
+		t.Errorf("turns = %+v", got)
+	}
+}

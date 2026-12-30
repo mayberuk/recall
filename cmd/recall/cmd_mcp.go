@@ -271,19 +271,38 @@ func outsideEveryCorpus(dir string) error {
 	if err != nil {
 		return fperr.New(fperr.ArgError, "cannot resolve %s: %v", dir, err)
 	}
+	real := resolved(abs)
 	for _, p := range archive.Registered() {
 		root, err := p.Root()
 		if err != nil {
 			continue
 		}
 		for _, root := range append([]string{root}, archive.ExtraRoots(p)...) {
-			if abs == root || strings.HasPrefix(abs, root+string(filepath.Separator)) {
+			if within(abs, root) || within(real, root) {
 				return fperr.New(fperr.ArgError,
 					"refusing to write into %s's session store at %s — recall only ever reads a transcript store", p.Agent(), root)
 			}
 		}
 	}
 	return nil
+}
+
+func within(path, root string) bool {
+	return path == root || strings.HasPrefix(path, root+string(filepath.Separator))
+}
+
+// resolved follows the links in the part of path that exists.
+func resolved(path string) string {
+	for at, rest := path, ""; ; {
+		if real, err := filepath.EvalSymlinks(at); err == nil {
+			return filepath.Join(real, rest)
+		}
+		parent := filepath.Dir(at)
+		if parent == at {
+			return path
+		}
+		at, rest = parent, filepath.Join(filepath.Base(at), rest)
+	}
 }
 
 // recallBinary is the path a client's config will name. os.Executable is the

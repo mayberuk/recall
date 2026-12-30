@@ -213,8 +213,10 @@ func TestAChatInAnExtraFolderHasStatsAndTakesNoWrites(t *testing.T) {
 	if err != nil || hit.session.ID != otherChat {
 		t.Errorf("locate = %+v, %v", hit.session, err)
 	}
-	if err := outsideEveryCorpus(filepath.Join(s.second, "export")); err == nil {
-		t.Error("a destination inside an extra session store was accepted")
+	for _, dir := range []string{s.second, filepath.Join(s.links, "c", "projects")} {
+		if err := outsideEveryCorpus(filepath.Join(dir, "export", "deeper")); err == nil {
+			t.Errorf("a destination inside an extra session store was accepted: %s", dir)
+		}
 	}
 }
 
@@ -246,5 +248,89 @@ func TestToolOutputReadAfterItsCheckoutIsGoneKeepsTheChatsRepo(t *testing.T) {
 	}
 	if len(got.Sessions) != 1 || got.Sessions[0].ID != mainChat {
 		t.Errorf("searching the chat's repo for its tool output: %+v", got.Sessions)
+	}
+}
+
+func TestAnAgentKnownOnlyByItsExtraFoldersIsTakenIn(t *testing.T) {
+	s := accounts(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, "codex"))
+	s.write(filepath.Join(home, "codex", "sessions", "keep"), "")
+	t.Setenv("CLAUDE_PROJECTS_DIR", filepath.Join(home, "absent"))
+	t.Setenv("RECALL_AGENT", "")
+	s.write(filepath.Join(s.second, "-w-app", otherChat+".jsonl"), said(otherChat, "a0000000-0000-4000-8000-000000000009", "okapi"))
+
+	v, err := runIngest(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(folders(v), func(f archive.Folder) bool { return f.Path == s.second && f.ChatsIn == 1 }) {
+		t.Errorf("folders = %+v, want the extra one's chat archived", folders(v))
+	}
+}
+
+// lock takes every permission from path until the test ends.
+func lock(t *testing.T, path string, restore os.FileMode) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("running as root, which ignores the file mode")
+	}
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, restore) })
+}
+
+func TestOneLockedProjectLeavesTheOthersArchived(t *testing.T) {
+	s := accounts(t)
+	s.write(filepath.Join(s.second, "-w-app", otherChat+".jsonl"), said(otherChat, "a0000000-0000-4000-8000-000000000010", "okapi"))
+	locked := filepath.Join(s.second, "-w-locked")
+	s.write(filepath.Join(locked, mainChat+".jsonl"), said(mainChat, "a0000000-0000-4000-8000-000000000011", "quokka"))
+	lock(t, locked, 0o755)
+
+	v, err := runIngest(t)
+	if err == nil || !slices.Equal(v.Unreadable, []string{locked}) {
+		t.Errorf("err = %v, unreadable = %q, want a failure naming %s", err, v.Unreadable, locked)
+	}
+	if got := findJSON(t, "okapi").Sessions; len(got) != 1 || got[0].ID != otherChat {
+		t.Errorf("the readable project: %+v", got)
+	}
+}
+
+func TestIngestFailsWhenAnExtraFolderIsRefused(t *testing.T) {
+	s := accounts(t)
+	dir := filepath.Dir(s.main)
+	for name, c := range map[string]struct{ pattern, locked string }{
+		"named":   {filepath.Join(dir, "named", "projects"), filepath.Join(dir, "named")},
+		"matched": {filepath.Join(dir, "many", "*", "projects"), filepath.Join(dir, "many", "x")},
+		"listed":  {filepath.Join(dir, "shut", "*", "projects"), filepath.Join(dir, "shut")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.MkdirAll(filepath.Join(c.locked, "projects"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			lock(t, c.locked, 0o755)
+			t.Setenv("RECALL_CLAUDE_EXTRA_DIRS", c.pattern)
+
+			v, err := runIngest(t)
+			if err == nil || len(v.Unreadable) != 1 || !strings.HasPrefix(v.Unreadable[0], c.locked) {
+				t.Errorf("err = %v, unreadable = %q, want a failure naming %s", err, v.Unreadable, c.locked)
+			}
+		})
+	}
+}
+
+func TestAnEmptyUnreadableOutputStaysOwed(t *testing.T) {
+	s := accounts(t)
+	s.write(filepath.Join(s.main, "-w-app", mainChat+".jsonl"), said(mainChat, "a0000000-0000-4000-8000-000000000012", "okapi"))
+	out := filepath.Join(s.main, "-w-app", mainChat, "tool-results", "empty.txt")
+	s.write(out, "")
+	lock(t, out, 0o644)
+
+	for run := range 2 {
+		if v, err := runIngest(t); err == nil || folders(v)[0].OutputsIn != 0 {
+			t.Errorf("run %d: err = %v, folder = %+v, want the output still not archived", run, err, folders(v)[0])
+		}
 	}
 }

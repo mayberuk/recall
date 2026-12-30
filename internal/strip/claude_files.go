@@ -6,12 +6,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/mayberuk/recall/internal/jsonl"
@@ -23,7 +25,8 @@ import (
 const envExtraDirs = "RECALL_CLAUDE_EXTRA_DIRS"
 
 // ExtraRoots is every directory RECALL_CLAUDE_EXTRA_DIRS matches, links
-// resolved: each real one once, and Root's own not at all.
+// resolved: each real one once, and Root's own not at all. A path it is refused
+// is kept, so that reading it fails aloud.
 func (p *ClaudeCodeProvider) ExtraRoots() []string {
 	root, err := p.Root()
 	if err != nil {
@@ -39,18 +42,51 @@ func (p *ClaudeCodeProvider) ExtraRoots() []string {
 			}
 			pattern = filepath.Join(home, rest)
 		}
-		// A malformed pattern matches nothing, as a missing directory does.
-		found, _ := filepath.Glob(pattern)
-		for _, dir := range found {
+		for _, dir := range matches(pattern) {
 			real := realDir(dir)
-			if info, err := os.Stat(real); err == nil && info.IsDir() && !seen[real] {
-				seen[real] = true
-				out = append(out, real)
+			info, err := os.Stat(real)
+			if absent(err) || err == nil && !info.IsDir() || seen[real] {
+				continue
 			}
+			seen[real] = true
+			out = append(out, real)
 		}
 	}
 	slices.Sort(out)
 	return out
+}
+
+// matches is filepath.Glob that also returns a path it was refused, which Glob
+// drops as if it were not there.
+func matches(pattern string) []string {
+	if !strings.ContainsAny(pattern, "*?[") {
+		if _, err := os.Stat(pattern); absent(err) {
+			return nil
+		}
+		return []string{pattern}
+	}
+	parent, name := filepath.Split(pattern)
+	var out []string
+	for _, dir := range matches(filepath.Clean(parent)) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			if !absent(err) {
+				out = append(out, dir)
+			}
+			continue
+		}
+		for _, e := range entries {
+			// A malformed pattern matches nothing, as a missing directory does.
+			if ok, _ := filepath.Match(name, e.Name()); ok {
+				out = append(out, filepath.Join(dir, e.Name()))
+			}
+		}
+	}
+	return out
+}
+
+func absent(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 func realDir(dir string) string {
@@ -163,8 +199,8 @@ func sessionPlace(transcript string) (cwd, branch string) {
 		if !ok {
 			continue
 		}
-		if h := rec.Header(); h.CWD != "" {
-			return h.CWD, h.GitBranch
+		if h := rec.Header(); workingDir(h) != "" {
+			return workingDir(h), h.GitBranch
 		}
 	}
 	return "", ""
