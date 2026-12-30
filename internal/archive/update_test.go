@@ -673,7 +673,7 @@ func TestListFailsWhenADirectoryCannotBeTraversed(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
 
 	s := newStore(t, root)
-	if _, err := s.list(); err == nil {
+	if _, _, err := s.list(); err == nil {
 		t.Error("list succeeded over a directory it cannot open")
 	}
 	if _, err := s.Update(); err == nil {
@@ -688,7 +688,7 @@ func TestListToleratesACorpusRootThatDoesNotExist(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "never-created")
 	s := newStore(t, root)
 
-	sources, err := s.list()
+	sources, _, err := s.list()
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}

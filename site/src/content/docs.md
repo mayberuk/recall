@@ -209,6 +209,13 @@ field of the response body instead.
 Archive integrity, coverage boundaries, and format drift. Reports what the archive holds, how
 current it is, and any record types this build has never seen. Run it when an answer looks wrong.
 
+### `recall ingest`
+
+Takes every session file into the archive now and prints, for each folder, how many are archived of
+how many are on disk: chats, their subagents' transcripts and moved tool output. It exits non-zero
+if one disappeared or could not be read. A search does the same taking in; this is for running on a
+timer, so that nothing is deleted before it was read.
+
 ### `recall update`
 
 Replaces this binary with the latest published release, verifying its sha256 against the release's
@@ -273,6 +280,9 @@ that reports a thread's `sessionIds`. A thread t3 does not know may be on anothe
 RuCode's `t3_thread_read` can read it.
 
 ## What is searched, and what is not
+
+Claude Code moves long tool output into `tool-results` files beside the transcript and keeps only
+its start. recall reads those files whole, as tool output (`--results`). Images are not read.
 
 By default recall reads **conversation only**: what you and your agent said to each other. That is
 about 3% of what Claude Code writes to disk, and almost always the part you want. The rest is tool
@@ -479,6 +489,7 @@ because recall did both already and letting fzf re-sort would discard concentrat
 | `RECALL_INSTALL_DIR` | where `install.sh` puts the binary; defaults to `~/.local/bin` |
 | `RECALL_VERSION` | pin `install.sh` to a release instead of the latest |
 | `RECALL_AGENT` | default provider, overridden by `--provider` |
+| `RECALL_CLAUDE_EXTRA_DIRS` | more Claude Code `projects` folders to read besides the main one: a `PATH`-style list, globs allowed; links to one folder count once |
 | `NO_COLOR` | set and non-empty disables colour, as does `TERM=dumb` |
 | `RECALL_NO_UPDATE_CHECK` | set and non-empty disables the version check and its notice |
 

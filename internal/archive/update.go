@@ -26,11 +26,16 @@ const (
 	actWhole
 )
 
+// source is one file to archive. rel is its cursor key and inner its path
+// within its own root, which differ only under an extra root.
 type source struct {
-	rel   string
-	path  string
-	size  int64
-	mtime int64
+	rel      string
+	inner    string
+	path     string
+	size     int64
+	mtime    int64
+	folder   int
+	document bool
 }
 
 type job struct {
@@ -83,53 +88,78 @@ func plan(src source, marks, mtimes map[string]int64) action {
 // Sorting at the end is what makes the order a function of the corpus rather than
 // of which goroutine finished first — and the archive's bytes depend on that
 // order.
-func (s *Store) list() ([]source, error) {
-	tops, err := os.ReadDir(s.root)
+func (s *Store) list() (out []source, unread []string, err error) {
+	for folder, root := range append([]string{s.root}, s.extra...) {
+		found, err := s.listRoot(folder, root)
+		switch {
+		case err == nil:
+			out = append(out, found...)
+		case folder == 0:
+			return nil, nil, err
+		default:
+			unread = append(unread, root)
+		}
+	}
+	slices.SortFunc(out, func(a, b source) int { return strings.Compare(a.rel, b.rel) })
+	return out, unread, nil
+}
+
+func (s *Store) listRoot(folder int, root string) ([]source, error) {
+	tops, err := os.ReadDir(root)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
-		return nil, fperr.New(fperr.CorpusUnreadable, "cannot read %s: %v", s.root, err)
+		return nil, fperr.New(fperr.CorpusUnreadable, "cannot read %s: %v", root, err)
 	}
 
 	found := make([][]source, len(tops))
 	errs := make([]error, len(tops))
 	eachIndex(len(tops), s.parallelism(), func(i int) {
-		found[i], errs[i] = s.walkTop(tops[i])
+		found[i], errs[i] = s.walkTop(folder, root, tops[i])
 	})
 
 	var out []source
 	for i := range found {
 		if errs[i] != nil {
 			return nil, fperr.New(fperr.CorpusUnreadable, "cannot walk %s: %v",
-				filepath.Join(s.root, tops[i].Name()), errs[i])
+				filepath.Join(root, tops[i].Name()), errs[i])
 		}
 		out = append(out, found[i]...)
 	}
-	slices.SortFunc(out, func(a, b source) int { return strings.Compare(a.rel, b.rel) })
 	return out, nil
 }
 
-// walkTop collects the transcripts under one immediate child of the root.
+// walkTop collects the files to archive under one immediate child of a root.
 // Which paths those are is the provider's to say, since only it knows what
 // else its own directory holds. Depth is not assumed: claude-code puts one
 // directory per checkout directly under the root and codex nests a day at a
 // time, and a deeper layout still walks whole, just with less of the
 // concurrency.
-func (s *Store) walkTop(top fs.DirEntry) ([]source, error) {
-	path := filepath.Join(s.root, top.Name())
-	if !top.IsDir() {
-		src, err := s.sourceAt(path)
+func (s *Store) walkTop(folder int, root string, top fs.DirEntry) ([]source, error) {
+	var out []source
+	docs, _ := s.provider.(documenter)
+	add := func(p string) error {
+		src, err := s.sourceAt(folder, root, p)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if !s.provider.IsTranscript(src.rel) {
-			return nil, nil
+		switch {
+		case s.provider.IsTranscript(src.inner):
+		case docs != nil && docs.IsDocument(src.inner):
+			src.document = true
+		default:
+			return nil
 		}
-		return []source{src}, nil
+		out = append(out, src)
+		return nil
 	}
 
-	var out []source
+	path := filepath.Join(root, top.Name())
+	if !top.IsDir() {
+		err := add(path)
+		return out, err
+	}
 	err := filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			// A directory that vanished mid-walk is a session store being cleaned
@@ -142,25 +172,21 @@ func (s *Store) walkTop(top fs.DirEntry) ([]source, error) {
 		if d.IsDir() {
 			return nil
 		}
-		src, serr := s.sourceAt(p)
-		if serr != nil {
-			return serr
-		}
-		if !s.provider.IsTranscript(src.rel) {
-			return nil
-		}
-		out = append(out, src)
-		return nil
+		return add(p)
 	})
 	return out, err
 }
 
-func (s *Store) sourceAt(path string) (source, error) {
-	rel, err := filepath.Rel(s.root, path)
+func (s *Store) sourceAt(folder int, root, path string) (source, error) {
+	rel, err := filepath.Rel(root, path)
 	if err != nil {
 		return source{}, err
 	}
-	return source{rel: filepath.ToSlash(rel), path: path}, nil
+	src := source{rel: filepath.ToSlash(rel), inner: filepath.ToSlash(rel), path: path, folder: folder}
+	if folder > 0 {
+		src.rel = filepath.ToSlash(path)
+	}
+	return src, nil
 }
 
 // tailCeiling is how large the tail files may grow before an update folds them
@@ -208,11 +234,16 @@ func (s *Store) update() (Result, error) {
 		was = marksets{}
 	}
 
-	sources, err := s.list()
+	sources, unread, err := s.list()
 	if err != nil {
 		return res, err
 	}
-	res.FilesSeen = len(sources)
+	res.Unreadable = unread
+	for _, src := range sources {
+		if !src.document {
+			res.FilesSeen++
+		}
+	}
 	if s.onListed != nil {
 		paths := make([]string, len(sources))
 		for i, src := range sources {
@@ -241,7 +272,7 @@ func (s *Store) update() (Result, error) {
 		})
 	}
 	jobs, now := split(live, was)
-	res.FilesSkipped = len(now.mark)
+	res.FilesSkipped = skipped(live, now)
 
 	rewrite := res.Rebuilt || reread || len(jobs) > 0 || s.strayTail(prev)
 	st := &held{}
@@ -271,7 +302,7 @@ func (s *Store) update() (Result, error) {
 			res.Rebuilt = true
 			was = marksets{}
 			jobs, now = split(live, was)
-			res.FilesSkipped = len(now.mark)
+			res.FilesSkipped = skipped(live, now)
 		}
 	}
 
@@ -279,7 +310,7 @@ func (s *Store) update() (Result, error) {
 	in.reread, in.places, in.owed = reread, places, owed
 	defer in.fresh.close()
 	err = s.readAll(jobs, func(i int, b batch) error {
-		in.whole = jobs[i].from == 0
+		in.whole, in.folder = jobs[i].from == 0, jobs[i].src.folder
 		if err := in.take(b.arrivals); err != nil {
 			return err
 		}
@@ -302,9 +333,11 @@ func (s *Store) update() (Result, error) {
 		} else if in.reread && j.from == 0 {
 			delete(in.owed, j.src.rel)
 		}
-		if j.from == 0 {
+		switch {
+		case j.src.document:
+		case j.from == 0:
 			res.FilesWhole++
-		} else {
+		default:
 			res.FilesAppended++
 		}
 		now.mark[j.src.rel] = rr.mark
@@ -326,6 +359,8 @@ func (s *Store) update() (Result, error) {
 		return res, err
 	}
 	res.TurnsAdded, res.Collapsed = in.added, in.collapsed
+	res.Folders = s.folders(sources, now, res.Unreadable)
+	s.carry(was, now)
 	cov.MaxFileSkew, cov.MaxSkewFile = skew(now)
 
 	return s.commit(res, cov, prev, in, now, rewrite)
@@ -356,6 +391,11 @@ type intakeOf struct {
 	// whole is set while the file being folded in is read from its start.
 	whole bool
 
+	// folder is the root that file is under. frames is the root that gave each
+	// uuid-less turn of this run, which the archive cannot be asked about yet.
+	folder int
+	frames map[digest]int
+
 	// repos memoizes the injected resolver, which shells out to git: 144
 	// distinct cwd values carry about 266,000 records between them.
 	repos map[string]string
@@ -370,7 +410,7 @@ type intakeOf struct {
 func (s *Store) intake(st *held) *intakeOf {
 	return &intakeOf{
 		s: s, held: st, fresh: newGathered(s.dir),
-		seen: map[digest]uint8{}, repos: map[string]string{},
+		seen: map[digest]uint8{}, repos: map[string]string{}, frames: map[digest]int{},
 		touched: map[schema.Tier]bool{}, sessions: map[digest]bool{},
 	}
 }
@@ -437,7 +477,7 @@ func (in *intakeOf) take(list []arrival) error {
 			if err != nil {
 				return err
 			}
-			if got {
+			if got || in.copied(e) {
 				continue
 			}
 		}
@@ -448,6 +488,21 @@ func (in *intakeOf) take(list []arrival) error {
 		}
 	}
 	return nil
+}
+
+// copied reports whether a uuid-less turn already came this run from another
+// folder's copy of the same session. Within one folder two alike are two.
+func (in *intakeOf) copied(e *entry) bool {
+	if len(in.s.extra) == 0 {
+		return false
+	}
+	in.frame = appendEntry(in.frame[:0], e)
+	d := digestBytes(in.frame)
+	from, met := in.frames[d]
+	if !met {
+		in.frames[d] = in.folder
+	}
+	return met && from != in.folder
 }
 
 // holdsFrame reports whether a uuid-less turn is already archived. Such a turn
@@ -837,13 +892,27 @@ func (s *Store) stat(sources []source, res *Result) ([]source, Coverage) {
 		fi := infos[i]
 		src.size = fi.Size()
 		src.mtime = fi.ModTime().UnixNano()
+		live = append(live, src)
+		if src.document {
+			continue
+		}
 		if cov.LiveFrom.IsZero() || fi.ModTime().Before(cov.LiveFrom) {
 			cov.LiveFrom = fi.ModTime()
 		}
 		cov.LiveFiles++
-		live = append(live, src)
 	}
 	return live, cov
+}
+
+// skipped is how many transcripts a run leaves unread.
+func skipped(live []source, now marksets) int {
+	n := 0
+	for _, src := range live {
+		if _, ok := now.mark[src.rel]; ok && !src.document {
+			n++
+		}
+	}
+	return n
 }
 
 func split(live []source, prev marksets) ([]job, marksets) {
@@ -1003,8 +1072,11 @@ func (s *Store) read(src source, from int64, push func(batch) bool) bool {
 	if s.onStatted != nil {
 		s.onStatted(src.path)
 	}
+	if src.document {
+		return s.readDocument(src, push)
+	}
 	res := &readResult{mark: from}
-	dec := s.provider.Decoder(src.rel)
+	dec := s.provider.Decoder(src.inner)
 	back, _ := dec.(lookback)
 	if from > 0 {
 		if err := s.prime(dec, back, src.path, from); err != nil {
@@ -1076,6 +1148,41 @@ func (s *Store) read(src source, from int64, push func(batch) bool) bool {
 		res.mark = trailingBad
 	}
 	res.err = r.Err()
+	out.done = res
+	return push(out)
+}
+
+// readDocument is read for a file that is not a transcript. It is always read
+// from the start: its turns are keyed by their content, so what is already
+// archived is dropped.
+func (s *Store) readDocument(src source, push func(batch) bool) bool {
+	res := &readResult{mark: src.size}
+	var out batch
+	more := true
+	err := s.provider.(documenter).Document(s.rootOf(src.folder), src.inner, func(t schema.Turn) bool {
+		t.Origin = s.agent
+		out.arrivals = append(out.arrivals, arrival{entry: entry{Turn: t}, first: true})
+		out.bytes += len(t.Text) + entryOverhead
+		if when, terr := time.Parse(time.RFC3339, t.TS); terr == nil {
+			if n := when.UnixNano(); res.oldest == 0 || n < res.oldest {
+				res.oldest = n
+			}
+		}
+		if out.bytes >= batchBytes {
+			more = push(out)
+			out = batch{}
+		}
+		return more
+	})
+	if !more {
+		return false
+	}
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		res.err = fperr.New(fperr.SourceVanished, "no such file: %s", src.path)
+	case err != nil:
+		res.err, res.mark = err, 0
+	}
 	out.done = res
 	return push(out)
 }

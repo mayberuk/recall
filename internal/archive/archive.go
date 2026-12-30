@@ -77,6 +77,7 @@ type Options struct {
 type Store struct {
 	dir      string
 	root     string
+	extra    []string
 	agent    schema.Agent
 	provider Provider
 	resolve  func(cwd string) string
@@ -165,6 +166,7 @@ func Open(opt Options) (*Store, error) {
 	return &Store{
 		dir:      dir,
 		root:     root,
+		extra:    ExtraRoots(provider),
 		agent:    provider.Agent(),
 		provider: provider,
 		resolve:  opt.Resolve,
@@ -305,6 +307,7 @@ type Result struct {
 	FilesWhole    int
 	Vanished      []string
 	Unreadable    []string
+	Folders       []Folder
 
 	RecordsRead int
 	TurnsAdded  int

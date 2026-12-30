@@ -276,9 +276,11 @@ func outsideEveryCorpus(dir string) error {
 		if err != nil {
 			continue
 		}
-		if abs == root || strings.HasPrefix(abs, root+string(filepath.Separator)) {
-			return fperr.New(fperr.ArgError,
-				"refusing to write into %s's session store at %s — recall only ever reads a transcript store", p.Agent(), root)
+		for _, root := range append([]string{root}, archive.ExtraRoots(p)...) {
+			if abs == root || strings.HasPrefix(abs, root+string(filepath.Separator)) {
+				return fperr.New(fperr.ArgError,
+					"refusing to write into %s's session store at %s — recall only ever reads a transcript store", p.Agent(), root)
+			}
 		}
 	}
 	return nil
