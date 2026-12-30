@@ -310,7 +310,7 @@ func (s *Store) update() (Result, error) {
 	in.reread, in.places, in.owed = reread, places, owed
 	defer in.fresh.close()
 	err = s.readAll(jobs, func(i int, b batch) error {
-		in.whole, in.folder = jobs[i].from == 0, jobs[i].src.folder
+		in.whole = jobs[i].from == 0
 		if err := in.take(b.arrivals); err != nil {
 			return err
 		}
@@ -391,11 +391,6 @@ type intakeOf struct {
 	// whole is set while the file being folded in is read from its start.
 	whole bool
 
-	// folder is the root that file is under. frames is the root that gave each
-	// uuid-less turn of this run, which the archive cannot be asked about yet.
-	folder int
-	frames map[digest]int
-
 	// repos memoizes the injected resolver, which shells out to git: 144
 	// distinct cwd values carry about 266,000 records between them.
 	repos map[string]string
@@ -410,7 +405,7 @@ type intakeOf struct {
 func (s *Store) intake(st *held) *intakeOf {
 	return &intakeOf{
 		s: s, held: st, fresh: newGathered(s.dir),
-		seen: map[digest]uint8{}, repos: map[string]string{}, frames: map[digest]int{},
+		seen: map[digest]uint8{}, repos: map[string]string{},
 		touched: map[schema.Tier]bool{}, sessions: map[digest]bool{},
 	}
 }
@@ -477,7 +472,7 @@ func (in *intakeOf) take(list []arrival) error {
 			if err != nil {
 				return err
 			}
-			if got || in.copied(e) {
+			if got {
 				continue
 			}
 		}
@@ -488,21 +483,6 @@ func (in *intakeOf) take(list []arrival) error {
 		}
 	}
 	return nil
-}
-
-// copied reports whether a uuid-less turn already came this run from another
-// folder's copy of the same session. Within one folder two alike are two.
-func (in *intakeOf) copied(e *entry) bool {
-	if len(in.s.extra) == 0 {
-		return false
-	}
-	in.frame = appendEntry(in.frame[:0], e)
-	d := digestBytes(in.frame)
-	from, met := in.frames[d]
-	if !met {
-		in.frames[d] = in.folder
-	}
-	return met && from != in.folder
 }
 
 // holdsFrame reports whether a uuid-less turn is already archived. Such a turn
