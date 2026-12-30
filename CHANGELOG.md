@@ -23,7 +23,8 @@ holding all of them first.
 
 ### Fixed
 
-- A run removes the temp files that a killed run left in the archive folder, on Linux and macOS.
+- A run removes the temp files that a killed run left in the archive folder, once they are a day
+  old, on Linux and macOS.
 
 ## [1.6.0] - 2026-12-24
 

@@ -334,3 +334,29 @@ func TestAnEmptyUnreadableOutputStaysOwed(t *testing.T) {
 		}
 	}
 }
+
+func TestOneLockedSubfolderLeavesTheRestOfItsProjectArchived(t *testing.T) {
+	s := accounts(t)
+	project := filepath.Join(s.second, "-w-app")
+	s.write(filepath.Join(project, otherChat+".jsonl"), said(otherChat, "a0000000-0000-4000-8000-000000000013", "okapi"))
+	// Walked before the chat: "1" sorts ahead of "2".
+	locked := filepath.Join(project, mainChat, "tool-results")
+	s.write(filepath.Join(locked, "out.txt"), "quokka")
+	lock(t, locked, 0o755)
+
+	v, err := runIngest(t)
+	if err == nil || !slices.Equal(v.Unreadable, []string{project}) {
+		t.Errorf("err = %v, unreadable = %q, want a failure naming %s", err, v.Unreadable, project)
+	}
+	if got := findJSON(t, "okapi").Sessions; len(got) != 1 || got[0].ID != otherChat {
+		t.Errorf("the chat beside the locked folder: %+v", got)
+	}
+}
+
+func TestAStoreReachedThroughItsOwnLinkTakesNoWrites(t *testing.T) {
+	s := accounts(t)
+	t.Setenv("CLAUDE_PROJECTS_DIR", filepath.Join(s.links, "a", "projects"))
+	if err := outsideEveryCorpus(filepath.Join(s.main, "export")); err == nil {
+		t.Error("a destination inside the store the main link leads to was accepted")
+	}
+}

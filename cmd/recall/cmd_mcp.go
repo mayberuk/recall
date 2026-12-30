@@ -278,7 +278,7 @@ func outsideEveryCorpus(dir string) error {
 			continue
 		}
 		for _, root := range append([]string{root}, archive.ExtraRoots(p)...) {
-			if within(abs, root) || within(real, root) {
+			if within(abs, root) || within(real, resolved(root)) {
 				return fperr.New(fperr.ArgError,
 					"refusing to write into %s's session store at %s — recall only ever reads a transcript store", p.Agent(), root)
 			}

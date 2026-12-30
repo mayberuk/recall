@@ -1,6 +1,7 @@
 package archive
 
 import (
+	"cmp"
 	"errors"
 	"io/fs"
 	"maps"
@@ -161,6 +162,7 @@ func (s *Store) walkTop(folder int, root string, top fs.DirEntry) ([]source, err
 		err := add(path)
 		return out, err
 	}
+	var refused error
 	err := filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			// A directory that vanished mid-walk is a session store being cleaned
@@ -168,14 +170,16 @@ func (s *Store) walkTop(folder int, root string, top fs.DirEntry) ([]source, err
 			if os.IsNotExist(err) {
 				return nil
 			}
-			return err
+			// The rest of the project is still walked.
+			refused = cmp.Or(refused, err)
+			return nil
 		}
 		if d.IsDir() {
 			return nil
 		}
 		return add(p)
 	})
-	return out, err
+	return out, cmp.Or(err, refused)
 }
 
 func (s *Store) sourceAt(folder int, root, path string) (source, error) {

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/mayberuk/recall/internal/atomicfile"
 )
@@ -25,14 +26,18 @@ func identify(info os.FileInfo) (fileID, bool) {
 }
 
 // sweep removes the temp files killed runs left in the archive directory. The
-// caller holds the lock every writer of one there holds.
+// caller holds the write lock, but releases before 1.3.0 wrote without it, so
+// only a day-old file is certainly nobody's.
 func sweep(dir string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
 	for _, e := range entries {
-		if e.Type().IsRegular() && strings.HasPrefix(e.Name(), atomicfile.TempPrefix) {
+		if !e.Type().IsRegular() || !strings.HasPrefix(e.Name(), atomicfile.TempPrefix) {
+			continue
+		}
+		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > 24*time.Hour {
 			_ = os.Remove(filepath.Join(dir, e.Name()))
 		}
 	}

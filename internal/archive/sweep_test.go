@@ -15,13 +15,20 @@ func TestALeftoverTempFileGoesOnlyUnderTheArchiveLock(t *testing.T) {
 
 	left := filepath.Join(s.Dir(), ".recall-tmp-3442141329")
 	kept := []string{".recall-spill-1", "recall-tmp-1", "notes.recall-tmp-1", filepath.Join("sub", ".recall-tmp-2")}
-	for _, name := range append(kept, filepath.Base(left)) {
+	fresh := ".recall-tmp-9"
+	old := time.Now().Add(-25 * time.Hour)
+	for _, name := range append(kept, filepath.Base(left), fresh) {
 		path := filepath.Join(s.Dir(), name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
+		}
+		if name != fresh {
+			if err := os.Chtimes(path, old, old); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 
@@ -50,7 +57,7 @@ func TestALeftoverTempFileGoesOnlyUnderTheArchiveLock(t *testing.T) {
 	if fileExists(left) {
 		t.Error("the leftover temp file is still there")
 	}
-	for _, name := range kept {
+	for _, name := range append(kept, fresh) {
 		if !fileExists(filepath.Join(s.Dir(), name)) {
 			t.Errorf("%s was removed", name)
 		}
