@@ -28,3 +28,4 @@ coverage.out
 /docs/plan-agent-ergonomics.md
 /docs/review-findings.md
 /docs/spike-fzf.md
+*.exe

@@ -4,7 +4,11 @@ package archive
 
 import (
 	"os"
+	"path/filepath"
+	"strings"
 	"syscall"
+
+	"github.com/mayberuk/recall/internal/atomicfile"
 )
 
 // identify is the identity a repo summary is matched against. ok is false where
@@ -18,6 +22,20 @@ func identify(info os.FileInfo) (fileID, bool) {
 		dev: uint64(st.Dev), ino: uint64(st.Ino),
 		size: info.Size(), mtime: info.ModTime().UnixNano(), ctime: ctimeOf(st),
 	}, true
+}
+
+// sweep removes the temp files killed runs left in the archive directory. The
+// caller holds the lock every writer of one there holds.
+func sweep(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.Type().IsRegular() && strings.HasPrefix(e.Name(), atomicfile.TempPrefix) {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
 }
 
 // lockDir holds an exclusive advisory lock on the archive directory until the

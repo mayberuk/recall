@@ -213,6 +213,7 @@ func (s *Store) Update() (Result, error) {
 		return Result{}, fperr.New(fperr.AtomicWriteFailed, "cannot lock %s: %v", s.dir, err)
 	}
 	defer unlock()
+	sweep(s.dir)
 	res, err := s.update()
 	if err == nil {
 		s.summarize()

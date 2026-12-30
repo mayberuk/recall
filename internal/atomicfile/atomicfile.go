@@ -20,6 +20,10 @@ import (
 
 const defaultMode os.FileMode = 0o644
 
+// TempPrefix starts the name of a write's temp file, which a killed process
+// leaves beside its target.
+const TempPrefix = ".recall-tmp-"
+
 // Write replaces path's contents with data, keeping the target's current mode.
 func Write(path string, data []byte) error {
 	mode := defaultMode
@@ -57,7 +61,7 @@ func WriteStream(path string, fill func(w io.Writer) error) error {
 func replace(path string, mode os.FileMode, write func(f *os.File) error) error {
 	dir := filepath.Dir(path)
 
-	tmp, err := os.CreateTemp(dir, ".recall-tmp-*")
+	tmp, err := os.CreateTemp(dir, TempPrefix+"*")
 	if err != nil {
 		return fperr.New(fperr.AtomicWriteFailed, "cannot create a temp file in %s: %v", dir, err)
 	}
