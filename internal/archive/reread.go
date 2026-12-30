@@ -3,7 +3,6 @@ package archive
 import (
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -18,7 +17,7 @@ func (s *Store) Stale() bool {
 		return s.holdsTurns()
 	}
 	return slices.ContainsFunc(m.Owed, func(rel string) bool {
-		return readable(filepath.Join(s.root, filepath.FromSlash(rel)))
+		return readable(s.keyPath(rel))
 	})
 }
 

@@ -88,7 +88,7 @@ func explicitInput() (spec string, ok bool) {
 	return "", false
 }
 
-// present is every registered agent whose session folder exists, or that
+// present is every registered agent with a session folder, or that
 // already has an archive: once its transcripts are gone the archive is the
 // only copy, and leaving it out would hide it.
 func present() []schema.Agent {
@@ -98,6 +98,7 @@ func present() []schema.Agent {
 		root, err := p.Root()
 		switch {
 		case err == nil && dirExists(root):
+		case len(ExtraRoots(p)) > 0:
 		case baseErr == nil && fileExists(filepath.Join(agentDir(base, p.Agent()), metaName)):
 		default:
 			continue

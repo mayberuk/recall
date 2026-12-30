@@ -4,6 +4,28 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.7.0] - 2026-12-30
+
+Claude Code deletes a session's files after `cleanupPeriodDays`; this release is about the archive
+holding all of them first.
+
+### Added
+
+- **`recall ingest`** takes every session into the archive now and prints, for each session folder,
+  how many chats, subagent transcripts and tool outputs are archived of those on disk. It exits
+  non-zero when a file could not be read or vanished first.
+- **More Claude Code folders.** `RECALL_CLAUDE_EXTRA_DIRS` lists session folders read besides
+  `~/.claude/projects`: a path list whose entries may be globs. Each real folder is read once, and a
+  session found in two is stored once.
+- **Long tool output is archived whole.** Claude Code moves it out of the transcript into files
+  under the session's `tool-results` folder, which recall did not read. `--results` now searches
+  them.
+
+### Fixed
+
+- A run removes the temp files that a killed run left in the archive folder, once they are a day
+  old, on Linux and macOS.
+
 ## [1.6.0] - 2026-12-24
 
 ### Added

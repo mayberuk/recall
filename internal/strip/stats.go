@@ -22,13 +22,13 @@ const syntheticModel = "<synthetic>"
 // Sessions finds the transcripts <project>/<id>.jsonl whose id starts with
 // prefix. One id in two project directories is one session.
 func (p *ClaudeCodeProvider) Sessions(prefix string) ([]stats.Session, error) {
-	root, projects, err := p.projects()
+	projects, err := p.projects()
 	if err != nil {
 		return nil, err
 	}
 	var found sessionSet
 	for _, project := range projects {
-		entries, err := readDir(filepath.Join(root, project))
+		entries, err := readDir(project)
 		if err != nil {
 			return nil, err
 		}
@@ -39,7 +39,7 @@ func (p *ClaudeCodeProvider) Sessions(prefix string) ([]stats.Session, error) {
 			id := strings.TrimSuffix(e.Name(), ".jsonl")
 			if strings.HasPrefix(id, prefix) {
 				s := found.get(id)
-				s.Files = append(s.Files, filepath.Join(root, project, e.Name()))
+				s.Files = append(s.Files, filepath.Join(project, e.Name()))
 			}
 		}
 	}
@@ -49,13 +49,13 @@ func (p *ClaudeCodeProvider) Sessions(prefix string) ([]stats.Session, error) {
 // Subagents finds <project>/<id>/subagents/**/agent-*.jsonl in every project,
 // since a session that changed directory leaves them behind.
 func (p *ClaudeCodeProvider) Subagents(s stats.Session) ([]stats.File, error) {
-	root, projects, err := p.projects()
+	projects, err := p.projects()
 	if err != nil {
 		return nil, err
 	}
 	var out []stats.File
 	for _, project := range projects {
-		err := filepath.WalkDir(filepath.Join(root, project, s.ID, "subagents"), func(path string, d fs.DirEntry, err error) error {
+		err := filepath.WalkDir(filepath.Join(project, s.ID, "subagents"), func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				if errors.Is(err, fs.ErrNotExist) {
 					return nil
@@ -75,22 +75,25 @@ func (p *ClaudeCodeProvider) Subagents(s stats.Session) ([]stats.File, error) {
 	return out, nil
 }
 
-func (p *ClaudeCodeProvider) projects() (string, []string, error) {
+// projects is every project directory of every store.
+func (p *ClaudeCodeProvider) projects() ([]string, error) {
 	root, err := p.Root()
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	entries, err := readDir(root)
-	if err != nil {
-		return "", nil, err
-	}
-	var names []string
-	for _, e := range entries {
-		if e.IsDir() {
-			names = append(names, e.Name())
+	var out []string
+	for _, root := range append([]string{root}, p.ExtraRoots()...) {
+		entries, err := readDir(root)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				out = append(out, filepath.Join(root, e.Name()))
+			}
 		}
 	}
-	return root, names, nil
+	return out, nil
 }
 
 // readDir is os.ReadDir with a missing directory read as an empty one. Any other

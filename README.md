@@ -122,6 +122,7 @@ Paste this to any agent with shell access:
 | Have I hit this before, anywhere? | `recall find <query> --all` |
 | Where did that session leave off? | `recall recap [session]` (a small model writes the narrative) |
 | Is the archive healthy? | `recall doctor` |
+| Take everything in before it is deleted | `recall ingest` |
 | Which command do I want? | `recall guide` |
 
 Searching in the repo you're in but the answer is elsewhere? It says so, and hands you the query:
