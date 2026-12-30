@@ -310,7 +310,7 @@ func (s *Store) update() (Result, error) {
 	in.reread, in.places, in.owed = reread, places, owed
 	defer in.fresh.close()
 	err = s.readAll(jobs, func(i int, b batch) error {
-		in.whole = jobs[i].from == 0
+		in.whole, in.document = jobs[i].from == 0, jobs[i].src.document
 		if err := in.take(b.arrivals); err != nil {
 			return err
 		}
@@ -391,6 +391,11 @@ type intakeOf struct {
 	// whole is set while the file being folded in is read from its start.
 	whole bool
 
+	// document is set while that file is not a transcript. archived is filled by
+	// placeFromArchive.
+	document bool
+	archived map[sessionDir]string
+
 	// repos memoizes the injected resolver, which shells out to git: 144
 	// distinct cwd values carry about 266,000 records between them.
 	repos map[string]string
@@ -455,6 +460,13 @@ func (in *intakeOf) take(list []arrival) error {
 		if e.Repo == "" {
 			e.Repo = in.places[sessionDir{e.Session, e.CWD}]
 			placed = e.Repo != ""
+		}
+		if e.Repo == "" && in.document && (e.CWD == "" || !dirExists(e.CWD)) {
+			repo, err := in.placeFromArchive(e.Session, e.CWD)
+			if err != nil {
+				return err
+			}
+			e.Repo = repo
 		}
 		if e.Repo == "" {
 			e.Repo = in.repo(e.CWD)

@@ -217,3 +217,34 @@ func TestAChatInAnExtraFolderHasStatsAndTakesNoWrites(t *testing.T) {
 		t.Error("a destination inside an extra session store was accepted")
 	}
 }
+
+func TestToolOutputReadAfterItsCheckoutIsGoneKeepsTheChatsRepo(t *testing.T) {
+	s := accounts(t)
+	checkout := filepath.Join(filepath.Dir(s.main), "giraffe-tools")
+	s.write(filepath.Join(checkout, ".git", "HEAD"), "ref: refs/heads/main\n")
+	s.write(filepath.Join(checkout, ".git", "config"), "[remote \"origin\"]\n\turl = https://example.com/demo/giraffe-tools.git\n")
+	chat := strings.Replace(said(mainChat, "a0000000-0000-4000-8000-000000000008", "okapi"), "/w/app", filepath.ToSlash(checkout), 1)
+	s.write(filepath.Join(s.main, "-w-app", mainChat+".jsonl"), chat)
+	if _, err := runIngest(t); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(checkout); err != nil {
+		t.Fatal(err)
+	}
+	s.write(filepath.Join(s.main, "-w-app", mainChat, "tool-results", "out.txt"), "narwhal\n")
+	if _, err := runIngest(t); err != nil {
+		t.Fatal(err)
+	}
+
+	out, errOut, err := callFind(t, "narwhal", "--results", "--repo", "giraffe-tools", "--json")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, errOut)
+	}
+	var got found
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Sessions) != 1 || got.Sessions[0].ID != mainChat {
+		t.Errorf("searching the chat's repo for its tool output: %+v", got.Sessions)
+	}
+}
