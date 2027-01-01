@@ -544,3 +544,33 @@ func TestWordsSomeoneElseSentWithOtherSpacingCannotBeToldApart(t *testing.T) {
 		}
 	}
 }
+
+func TestALinkOrOtherSpacingDoesNotHideThatSomeoneElseSentTheWords(t *testing.T) {
+	const (
+		link  = "read [plan](t3-context://v1/note/n1) first"
+		label = "read [Note: plan; ref=n1] first"
+		plain = "read first"
+		nbsp  = "read\u00a0first"
+	)
+	for name, tc := range map[string]struct {
+		typed, sent, turn string
+		want              schema.Author
+	}{
+		"the linked message's own turn":   {link, plain, label, schema.AuthorHuman},
+		"the same words without the link": {link, plain, plain, schema.AuthorUnknown},
+		"someone else's link":             {plain, link, plain, schema.AuthorUnknown},
+		"a no-break space of the typist":  {nbsp, plain, nbsp, schema.AuthorHuman},
+		"words sent without it":           {nbsp, plain, plain, schema.AuthorUnknown},
+		"words sent with one":             {plain, nbsp, nbsp, schema.AuthorUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := Open(database(t, []string{"s1"},
+				row{id: uuid("01"), thread: "thread-s1", text: tc.typed},
+				row{id: "message:server:1", thread: "thread-s1", text: tc.sent, change: fields{"creationSource": "server"}},
+			))
+			if got := author(s, turn("s1", tc.turn, 0)); got != tc.want {
+				t.Errorf("author %q, want %q (trouble %q)", got, tc.want, s.Trouble())
+			}
+		})
+	}
+}

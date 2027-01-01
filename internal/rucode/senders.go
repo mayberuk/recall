@@ -73,8 +73,9 @@ other AS (
   WHERE role = 'user' AND json_valid(payload_json)
     AND thread_id IN (SELECT thread_id FROM link WHERE sid IN
       (SELECT sid FROM link WHERE thread_id IN (SELECT thread_id FROM typed)))
-    AND replace(replace(replace(replace(json_extract(payload_json, '$.text'), ' ', ''), char(10), ''), char(13), ''), char(9), '')
-      IN (SELECT flat FROM typed)
+    AND (replace(replace(replace(replace(json_extract(payload_json, '$.text'), ' ', ''), char(10), ''), char(13), ''), char(9), '')
+        IN (SELECT flat FROM typed)
+      OR instr(json_extract(payload_json, '$.text'), '](t3-') > 0)
     AND message_id NOT IN (SELECT message_id FROM typed)),
 sent AS (
   SELECT thread_id, created_at, json_extract(payload_json, '$.text') AS text
@@ -110,6 +111,8 @@ type message struct {
 	key string
 	// shared marks typed words someone else also sent in the session.
 	shared bool
+	// linked marks a message whose transcript turn carries a label for its link.
+	linked bool
 }
 
 // Senders answers for one run. It reads the database at most once, when first
@@ -204,6 +207,7 @@ func match(rows []message, ts, words string) (found, alone bool) {
 		return false, false
 	}
 	var key string
+	labeled := contextLabel.MatchString(words)
 	for _, m := range rows {
 		if d := at.Sub(m.at); d < -clockSlack || d > queueWindow {
 			continue
@@ -213,17 +217,21 @@ func match(rows []message, ts, words string) (found, alone bool) {
 				return false, false
 			}
 		}
-		if m.key == key {
+		if m.key == key && (labeled || !m.linked) {
 			found, alone = true, alone || !m.shared
 		}
 	}
 	return found, alone
 }
 
+// spacing is what the query's comparison drops. Dropping more here would match
+// words it had told apart.
+var spacing = strings.NewReplacer(" ", "", "\n", "", "\r", "", "\t", "")
+
 // squeeze drops the spacing, which RuCode's rewriting of a message moves, and
 // returns "" for what has no word left to compare.
 func squeeze(s string) string {
-	s = strings.Join(strings.Fields(s), "")
+	s = spacing.Replace(s)
 	if strings.IndexFunc(s, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) < 0 {
 		return ""
 	}
@@ -356,7 +364,7 @@ func (s *Senders) index(rows gjson.Result) {
 				continue
 			}
 			for _, sid := range sessions[row.Get("thread").String()] {
-				into[sid] = append(into[sid], message{at: at, key: key, shared: shared(sid, key)})
+				into[sid] = append(into[sid], message{at: at, key: key, shared: shared(sid, key), linked: contextLink.MatchString(text)})
 			}
 		}
 	}

@@ -889,7 +889,7 @@ func build() (*pair, string, error) {
 		cmd.Dir = corpus.Plants[0].Cwd
 		cmd.Env = append(os.Environ(),
 			"HOME="+p.home, "RECALL_HOME="+w.archive,
-			"XDG_DATA_HOME=", "CLAUDE_PROJECTS_DIR=", "CODEX_HOME=", "CLAUDE_CODE_SESSION_ID=", "NO_COLOR=1",
+			"XDG_DATA_HOME=", "CLAUDE_PROJECTS_DIR=", "CODEX_HOME=", "T3CODE_HOME=", "CLAUDE_CODE_SESSION_ID=", "NO_COLOR=1",
 			"RECALL_AGENT=claude-code", "TZ=UTC")
 		// Exit 1 is a clean miss, which is the expected answer here.
 		if out, err := cmd.CombinedOutput(); err != nil {
