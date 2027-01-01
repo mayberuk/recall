@@ -38,7 +38,8 @@ const (
 )
 
 // query lists each thread's sessions, the messages a person typed in RuCode's
-// composer, and the other messages that repeat one of those word for word.
+// composer, the other messages that repeat one of those word for word, and the
+// slash commands agents and schedules sent.
 //
 // createdBy "user" alone is not a person typing: RuCode writes it on what its
 // server and its buttons send, on guests' messages and on scheduled ones. Only
@@ -68,10 +69,18 @@ other AS (
     AND thread_id IN (SELECT thread_id FROM link WHERE sid IN
       (SELECT sid FROM link WHERE thread_id IN (SELECT thread_id FROM typed)))
     AND json_extract(payload_json, '$.text') IN (SELECT text FROM typed)
-    AND message_id NOT IN (SELECT message_id FROM typed))
+    AND message_id NOT IN (SELECT message_id FROM typed)),
+sent AS (
+  SELECT thread_id, created_at, json_extract(payload_json, '$.text') AS text
+  FROM orchestration_v2_projection_messages
+  WHERE role = 'user' AND json_valid(payload_json)
+    AND (json_extract(payload_json, '$.createdBy') = 'agent'
+      OR json_extract(payload_json, '$.scheduledTaskId') IS NOT NULL)
+    AND ltrim(json_extract(payload_json, '$.text'), char(32, 9, 10, 13)) LIKE '/%')
 SELECT 'link' AS k, thread_id AS thread, sid AS v, NULL AS text FROM link WHERE sid IS NOT NULL
 UNION ALL SELECT 'typed', thread_id, created_at, text FROM typed
-UNION ALL SELECT 'other', thread_id, NULL, text FROM other`
+UNION ALL SELECT 'other', thread_id, NULL, text FROM other
+UNION ALL SELECT 'sent', thread_id, created_at, text FROM sent`
 
 // buttonPrompts start messages RuCode words itself and sends when the person
 // presses a button. The first of them carries the agent's own plan.
@@ -90,6 +99,8 @@ var (
 type message struct {
 	at  time.Time
 	key string
+	// shared marks typed words someone else also sent in the session.
+	shared bool
 }
 
 // Senders answers for one run. It reads the database at most once, when first
@@ -100,6 +111,7 @@ type Senders struct {
 	once    sync.Once
 
 	typed   map[string][]message // by session id
+	sent    map[string][]message // commands agents and schedules sent, likewise
 	listed  map[string]bool
 	missing bool
 	trouble string
@@ -123,12 +135,19 @@ func DefaultPath() string {
 // until a message of unknown sender asks.
 func Open(path string) *Senders { return &Senders{path: path, timeout: queryTimeout} }
 
-// Attribute names the sender of a turn filed as of unknown sender, and leaves it
-// unknown when nothing proves one.
+// Attribute names the sender of a turn filed as of unknown sender, leaving it
+// unknown when nothing proves one, and takes a turn off the person when RuCode
+// shows someone else sent it.
 func (s *Senders) Attribute(t *schema.Turn) {
-	if t.Author != schema.AuthorUnknown {
-		return
+	switch {
+	case t.Author == schema.AuthorUnknown:
+		s.name(t)
+	case t.Author == schema.AuthorHuman && t.Tier == schema.TierConversation:
+		s.correct(t)
 	}
+}
+
+func (s *Senders) name(t *schema.Turn) {
 	if a := strip.RuCodeNote(t.Text); a != schema.AuthorUnknown {
 		t.Author = a
 		return
@@ -137,19 +156,43 @@ func (s *Senders) Attribute(t *schema.Turn) {
 		return
 	}
 	s.once.Do(s.load)
-	if s.wasTyped(t) {
+	if _, alone := match(s.typed[t.Session], t.TS, strip.WithoutAppended(t.Text)); alone {
 		t.Author = schema.AuthorHuman
 	}
 }
 
-func (s *Senders) wasTyped(t *schema.Turn) bool {
-	rows := s.typed[t.Session]
-	if len(rows) == 0 {
-		return false
+// correct undoes two ways a message someone else sent reads as the person's: an
+// older recall filed it before it knew RuCode's sender line, and a slash command
+// counts as typed whoever sent it.
+func (s *Senders) correct(t *schema.Turn) {
+	if a := strip.RuCodeHeadLine(t.Text); a != schema.AuthorUnknown {
+		t.Author = a
+		return
 	}
-	at, err := time.Parse(time.RFC3339, t.TS)
+	if !strings.HasPrefix(t.Text, "/") {
+		return
+	}
+	s.once.Do(s.load)
+	words := strip.WithoutNoteAfter(t.Text)
+	if sent, _ := match(s.sent[t.Session], t.TS, words); !sent {
+		return
+	}
+	if typed, _ := match(s.typed[t.Session], t.TS, words); typed {
+		t.Author = schema.AuthorUnknown
+		return
+	}
+	t.Author = schema.AuthorAgent
+}
+
+// match reports whether rows hold these words, sent at a time the turn can
+// answer to, and whether one of those rows is nobody else's.
+func match(rows []message, ts, words string) (found, alone bool) {
+	if len(rows) == 0 {
+		return false, false
+	}
+	at, err := time.Parse(time.RFC3339, ts)
 	if err != nil {
-		return false
+		return false, false
 	}
 	var key string
 	for _, m := range rows {
@@ -157,15 +200,15 @@ func (s *Senders) wasTyped(t *schema.Turn) bool {
 			continue
 		}
 		if key == "" {
-			if key = squeeze(contextLabel.ReplaceAllString(strip.WithoutAppended(t.Text), "")); key == "" {
-				return false
+			if key = squeeze(contextLabel.ReplaceAllString(words, "")); key == "" {
+				return false, false
 			}
 		}
 		if m.key == key {
-			return true
+			found, alone = true, alone || !m.shared
 		}
 	}
-	return false
+	return found, alone
 }
 
 // squeeze drops the spacing, which RuCode's rewriting of a message moves, and
@@ -265,7 +308,7 @@ func (s *Senders) ask() (out []byte, trouble string) {
 
 func (s *Senders) index(rows gjson.Result) {
 	sessions := map[string][]string{} // by thread
-	var typed, other []gjson.Result
+	var typed, other, sent []gjson.Result
 	s.listed = map[string]bool{}
 	rows.ForEach(func(_, row gjson.Result) bool {
 		switch row.Get("k").String() {
@@ -278,6 +321,8 @@ func (s *Senders) index(rows gjson.Result) {
 			typed = append(typed, row)
 		case "other":
 			other = append(other, row)
+		case "sent":
+			sent = append(sent, row)
 		}
 		return true
 	})
@@ -290,23 +335,25 @@ func (s *Senders) index(rows gjson.Result) {
 		}
 	}
 
-	s.typed = map[string][]message{}
-	for _, row := range typed {
-		text := row.Get("text").String()
-		at, err := time.Parse(time.RFC3339, row.Get("v").String())
-		if err != nil || pressed(text) {
-			continue
-		}
-		key := squeeze(contextLink.ReplaceAllString(text, ""))
-		if key == "" {
-			continue
-		}
-		for _, sid := range sessions[row.Get("thread").String()] {
-			if !repeated[[2]string{sid, text}] {
-				s.typed[sid] = append(s.typed[sid], message{at: at, key: key})
+	file := func(rows []gjson.Result, into map[string][]message, shared func(sid, text string) bool) {
+		for _, row := range rows {
+			text := row.Get("text").String()
+			at, err := time.Parse(time.RFC3339, row.Get("v").String())
+			if err != nil || pressed(text) {
+				continue
+			}
+			key := squeeze(contextLink.ReplaceAllString(text, ""))
+			if key == "" {
+				continue
+			}
+			for _, sid := range sessions[row.Get("thread").String()] {
+				into[sid] = append(into[sid], message{at: at, key: key, shared: shared(sid, text)})
 			}
 		}
 	}
+	s.typed, s.sent = map[string][]message{}, map[string][]message{}
+	file(typed, s.typed, func(sid, text string) bool { return repeated[[2]string{sid, text}] })
+	file(sent, s.sent, func(string, string) bool { return false })
 }
 
 func pressed(text string) bool {

@@ -70,6 +70,36 @@ func RuCodeNote(text string) schema.Author {
 	return schema.AuthorUnknown
 }
 
+// senderLine is each line RuCode writes before a message, whole.
+var senderLine = regexp.MustCompile(`^\[RuCode: (?:` +
+	`the agent in RuCode thread "[^"\n]*"(?: on linked environment "[^"\n]*")? sent this message, not the user\.` +
+	`|this message came through RuCode's tools, not from the user typing in this chat\.` +
+	`|(scheduled task "[^"\n]*" sent this prompt, not the user typing in this chat\.)` +
+	`)\](?:\n|$)`)
+
+// RuCodeHeadLine reads RuCode's sender line only where RuCode writes it, at the
+// very start. It is for turns filed as a person's, where a line further down is
+// one they quoted.
+func RuCodeHeadLine(text string) schema.Author {
+	switch m := senderLine.FindStringSubmatch(text); {
+	case m == nil:
+		return schema.AuthorUnknown
+	case m[1] != "":
+		return schema.AuthorSystem
+	}
+	return schema.AuthorAgent
+}
+
+// WithoutNoteAfter drops what RuCode appends, the sender line it puts after a
+// command included.
+func WithoutNoteAfter(s string) string {
+	s = WithoutAppended(s)
+	if at := strings.LastIndex(s, trailingNote); at >= 0 && RuCodeNote(s) != schema.AuthorUnknown {
+		return s[:at]
+	}
+	return s
+}
+
 // WithoutAppended drops what RuCode puts after a message's text: the records its
 // links point at, and where each attached file was saved.
 func WithoutAppended(s string) string {

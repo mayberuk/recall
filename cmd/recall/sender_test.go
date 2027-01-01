@@ -236,3 +236,41 @@ func TestATrailingSenderLineIsReadFromAnArchiveAlreadyMade(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+// Claude Code records a command it was sent without saying it was delivered, so
+// one an agent sent reads as typed until RuCode's record says otherwise.
+func TestMineKeepsATypedCommandAndDropsAnAgents(t *testing.T) {
+	root := transcripts(t)
+	var b strings.Builder
+	for i, args := range []string{"review the parser", "plan the rollout"} {
+		name, rest, _ := strings.Cut(args, " ")
+		line, err := json.Marshal(map[string]any{
+			"type": "user", "uuid": fmt.Sprintf("c3000000-0000-4000-8000-%012d", i), "sessionId": typedSession,
+			"timestamp": fmt.Sprintf("2026-12-20T10:%02d:01.000Z", i), "cwd": "/scratch/project", "entrypoint": "t3-code",
+			"message": map[string]any{"role": "user", "content": "<command-message>" + name + "</command-message>\n" +
+				"<command-name>/" + name + "</command-name>\n<command-args>" + rest + "</command-args>"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Write(line)
+		b.WriteByte('\n')
+	}
+	dir := filepath.Join(root, "-scratch-project")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, typedSession+".jsonl"), []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ruCodeDatabase(t, stored{"/review the parser", "agent", "mcp"}, stored{"/plan the rollout", "user", "web"})
+
+	mine, _ := minePassages(t, "--session", typedSession, "--mine")
+	if want := []string{"human: /plan the rollout"}; !slices.Equal(mine, want) {
+		t.Errorf("--mine returned %q, want %q", mine, want)
+	}
+	agents, _ := minePassages(t, "--session", typedSession, "--author", "agent")
+	if want := []string{"agent: /review the parser"}; !slices.Equal(agents, want) {
+		t.Errorf("--author agent returned %q, want %q", agents, want)
+	}
+}

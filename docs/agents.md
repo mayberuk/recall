@@ -90,15 +90,28 @@ prompt is `system`. For the rest it asks RuCode's database
 RuCode's web or mobile app, and those are `human`. A transcript and the database share no message
 id, so a message is matched by its session, its words and the hour after it was sent.
 
+A turn that would read as the user's is taken off them in two cases. A slash command reads as typed
+whoever sent it, so it is `agent` when the database records that an agent or a schedule sent it. An
+entry an older recall archived as the user's, opening with RuCode's sender line, takes the sender
+the line names.
+
 What nothing proves stays `unknown`. It is often the user's, and it ranks like a typed message:
 
 - a message sent by a RuCode button, a guest, or a tool other than the web and mobile apps
-- one whose words someone other than the user also sent in that session
+- one RuCode put other words in front of, such as coordinator instructions, a restart note or the
+  history it hands to a session that takes a thread over
+- one whose words someone other than the user also sent in that session (for a slash command,
+  within the same hour)
 - one that is only a quote or an attachment, or that waited more than an hour to be delivered
 - one from a session this database does not list, such as another machine's or login's
 
-The database records an agent that types into RuCode's web app in a browser as the user, and recall
-cannot tell the two apart.
+Some messages can still read as the user's when someone else sent them:
+
+- what an agent types into RuCode's web app in a browser, which the database records as the user
+- a slash command an agent or a schedule sent, when this database holds no record of it
+- one with no sender line that an older recall archived as the user's
+
+What you quote or attach is searched as part of your message, whoever first wrote it.
 
 The lookup runs `sqlite3`, opens the database read-only and stores nothing, so it covers messages
 already archived. `--mine` returns only what was typed, and the footer counts the messages of

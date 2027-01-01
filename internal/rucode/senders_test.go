@@ -402,3 +402,64 @@ func TestTheDefaultPathFollowsRuCodesHome(t *testing.T) {
 		t.Errorf("without it: %q, want %q", got, want)
 	}
 }
+
+// A slash command reads as typed whoever sent it, so RuCode's record decides.
+func TestASlashCommandIsTheSendersRuCodeRecords(t *testing.T) {
+	agent := fields{"createdBy": "agent", "creationSource": "mcp"}
+	db := database(t, []string{"s1"},
+		row{id: "message:mcp:1", thread: "thread-s1", text: "/review the parser", change: agent},
+		row{id: "scheduled-task-message:1", thread: "thread-s1", text: "/digest  --weekly", change: fields{"createdBy": "agent", "scheduledTaskId": "task-1"}},
+		row{id: uuid("01"), thread: "thread-s1", text: "/plan the rollout"},
+		row{id: "message:server:1", thread: "thread-s1", text: "/stop now", change: fields{"creationSource": "server"}},
+		row{id: uuid("02"), thread: "thread-s1", text: "/ship it"},
+		row{id: "message:mcp:2", thread: "thread-s1", text: "/ship it", change: agent},
+	)
+	s := Open(db)
+	typedTurn := func(text string, after time.Duration) schema.Turn {
+		tr := turn("s1", text, after)
+		tr.Author = schema.AuthorHuman
+		return tr
+	}
+	for name, tc := range map[string]struct {
+		in   schema.Turn
+		want schema.Author
+	}{
+		"an agent's":                      {typedTurn("/review the parser", 0), schema.AuthorAgent},
+		"an agent's, RuCode's line after": {typedTurn("/review the parser\n\n[RuCode: the whole message above was sent by the agent in RuCode thread \"t\", not the user.]", 0), schema.AuthorAgent},
+		"a schedule's":                    {typedTurn("/digest --weekly", 0), schema.AuthorAgent},
+		"the user's own":                  {typedTurn("/plan the rollout", 0), schema.AuthorHuman},
+		"one RuCode holds no record of":   {typedTurn("/other thing", 0), schema.AuthorHuman},
+		"one the server sent":             {typedTurn("/stop now", 0), schema.AuthorHuman},
+		"long after the agent's":          {typedTurn("/review the parser", 2*time.Hour), schema.AuthorHuman},
+		"sent by the user and an agent":   {typedTurn("/ship it", 0), schema.AuthorUnknown},
+	} {
+		if got := author(s, tc.in); got != tc.want {
+			t.Errorf("%s: author %q, want %q (trouble %q)", name, got, tc.want, s.Trouble())
+		}
+	}
+}
+
+// An entry filed as a person's by an older recall still opens with RuCode's line.
+func TestRuCodesLineAtTheHeadOverrulesAPersonsName(t *testing.T) {
+	const agentLine = `[RuCode: the agent in RuCode thread "t-1" sent this message, not the user.]`
+	s := Open(filepath.Join(t.TempDir(), "none.sqlite"))
+	for name, tc := range map[string]struct {
+		text string
+		want schema.Author
+	}{
+		"another agent's":            {agentLine + "\n\ndo the thing", schema.AuthorAgent},
+		"a linked machine's":         {`[RuCode: the agent in RuCode thread "t-1" on linked environment "e-1" sent this message, not the user.]` + "\n\ndo it", schema.AuthorAgent},
+		"through RuCode's tools":     {"[RuCode: this message came through RuCode's tools, not from the user typing in this chat.]\n\ndo it", schema.AuthorAgent},
+		"a scheduled prompt":         {`[RuCode: scheduled task "k-1" sent this prompt, not the user typing in this chat.]` + "\n\ndo it", schema.AuthorSystem},
+		"quoted further down":        {"why does it say this?\n\n" + agentLine, schema.AuthorHuman},
+		"quoted later in the line":   {"it says " + agentLine, schema.AuthorHuman},
+		"quoted and carried on":      {agentLine + " is what I mean", schema.AuthorHuman},
+		"not RuCode's whole wording": {`[RuCode: the agent in RuCode thread "t-1" is stuck]` + "\n\nlook", schema.AuthorHuman},
+	} {
+		tr := turn("s1", tc.text, 0)
+		tr.Author = schema.AuthorHuman
+		if got := author(s, tr); got != tc.want {
+			t.Errorf("%s: author %q, want %q", name, got, tc.want)
+		}
+	}
+}
