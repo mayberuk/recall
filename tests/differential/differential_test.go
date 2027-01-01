@@ -230,7 +230,7 @@ var expectedDeltas = []struct {
 		name: "guide",
 		from: "  --author human|assistant|agent|system     --mine is --author human\n",
 		to: "  --author human|assistant|agent|system|unknown     --mine is --author human\n" +
-			"  unknown: sender not recorded (RuCode). --mine leaves it out and says so.\n",
+			"  unknown: RuCode's database proves no sender. --mine leaves it out, says so.\n",
 		reason: "unknown is a new author, and --mine leaves it out.",
 	},
 }

@@ -87,7 +87,7 @@ WHAT IS SEARCHED, AND WHAT IS NOT
 NARROWING
   --since 2w --until 3d      also 12h, 45min, 2026-08-01, 2026-08-01T09:30 (UTC)
   --author human|assistant|agent|system|unknown     --mine is --author human
-  unknown: sender not recorded (RuCode). --mine leaves it out and says so.
+  unknown: RuCode's database proves no sender. --mine leaves it out, says so.
   --branch <name>   --agent <name>   --session <id>   --repo <name>
 
 CONTEXT COST
@@ -146,8 +146,8 @@ WHAT IS SEARCHED, AND WHAT IS NOT
   reaches the machine. Every agent's sessions, unless --provider or RECALL_AGENT
   names one. Your own session and recall's own past output are excluded;
   --include-self and --include-recall undo that.
-  Author "unknown" (shown as unknown sender) is a message whose tool records no
-  sender: the user or an agent. --mine leaves it out and says how many.
+  Author "unknown" (shown as unknown sender) is a message whose sender nothing
+  proves: the user or an agent. --mine leaves it out and says how many.
   Apart from the repo scope, every narrowing above, plus any correction or
   synonym substitution, is printed in the ── footer. If the footer does not
   mention it, it did not happen.

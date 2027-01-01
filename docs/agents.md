@@ -83,8 +83,25 @@ The calling session is left out of its own searches, found through `CLAUDE_CODE_
 `--author` takes `human`, `assistant`, `agent`, `system` or `unknown`. `agent` is a subagent's
 turn, or a message another agent sent the session.
 
-RuCode records no sender for the messages it delivers, so recall reads the words RuCode puts first
-on them: another agent's is `agent` and a RuCode notice is `system`. The rest are `unknown`. Such a
-message is usually the user's, but can also be a scheduled prompt, or a notice or agent message
-that carries none of those words. It ranks like a typed message. `--mine` returns only what was
-typed, and the footer counts the messages of unknown sender it left out.
+A transcript says nothing about who sent a message RuCode delivered, so recall reads the words
+RuCode puts before or after it: another agent's is `agent`, and a RuCode notice or a scheduled
+prompt is `system`. For the rest it asks RuCode's database
+(`$T3CODE_HOME/userdata/statev2.sqlite`, by default under `~/.t3`) which messages were typed into
+RuCode's web or mobile app, and those are `human`. A transcript and the database share no message
+id, so a message is matched by its session, its words and the hour after it was sent.
+
+What nothing proves stays `unknown`. It is often the user's, and it ranks like a typed message:
+
+- a message sent by a RuCode button, a guest, or a tool other than the web and mobile apps
+- one whose words someone other than the user also sent in that session
+- one that is only a quote or an attachment, or that waited more than an hour to be delivered
+- one from a session this database does not list, such as another machine's or login's
+
+The database records an agent that types into RuCode's web app in a browser as the user, and recall
+cannot tell the two apart.
+
+The lookup runs `sqlite3`, opens the database read-only and stores nothing, so it covers messages
+already archived. `--mine` returns only what was typed, and the footer counts the messages of
+unknown sender it left out, and says how many are in sessions the database does not list. Without
+a database, answers are as before. With one that cannot be read (locked, another layout, no
+`sqlite3`), the footer says why.
