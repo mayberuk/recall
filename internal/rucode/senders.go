@@ -6,12 +6,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -26,8 +28,9 @@ import (
 const (
 	// A WAL reader never blocks RuCode's writes, but while it reads, RuCode
 	// cannot truncate its log: so one statement, and a limit. A warm lookup takes
-	// a fraction of a second; the first after a restart has measured over two.
-	queryTimeout = 3 * time.Second
+	// a fraction of a second; a cold one took 1.5 s alone at load 23, and over 3 s
+	// beside the search that asked for it.
+	queryTimeout = 10 * time.Second
 	// A locked database is given up on well inside the time a search takes.
 	busyTimeout = ".timeout 100"
 
@@ -88,6 +91,18 @@ SELECT 'link' AS k, thread_id AS thread, sid AS v, NULL AS text FROM link WHERE 
 UNION ALL SELECT 'typed', thread_id, created_at, text FROM typed
 UNION ALL SELECT 'other', thread_id, NULL, text FROM other
 UNION ALL SELECT 'sent', thread_id, created_at, text FROM sent`
+
+// The query reads every user message, scattered through a database of many gigabytes: 22 s from an
+// empty file cache. This many readers side by side fetch them into it in about 1 s.
+const readers = 8
+
+// warmQuery reads one reader's share of those messages and answers with how many it read.
+func warmQuery(share int) string {
+	return fmt.Sprintf(`SELECT count(length(m.payload_json))
+FROM (SELECT rowid AS r FROM orchestration_v2_projection_messages WHERE role = 'user') AS o
+CROSS JOIN orchestration_v2_projection_messages AS m ON m.rowid = o.r
+WHERE o.r %% %d = %d`, readers, share)
+}
 
 // buttonPrompts start messages RuCode words itself and sends when the person
 // presses a button. The first of them carries the agent's own plan.
@@ -301,7 +316,18 @@ func (s *Senders) ask() (out []byte, trouble string) {
 	defer cancel()
 	uri := "file:" + (&url.URL{Path: filepath.ToSlash(s.path)}).EscapedPath() + "?mode=ro"
 	// -init keeps a ~/.sqliterc from changing how the answer is printed.
-	cmd := exec.CommandContext(ctx, sqlite, "-batch", "-readonly", "-init", os.DevNull, "-cmd", busyTimeout, "-json", uri, query)
+	flags := []string{"-batch", "-readonly", "-init", os.DevNull, "-cmd", busyTimeout}
+	// A reader that fails only leaves the query slower, and the query reports what is wrong.
+	var warm sync.WaitGroup
+	for share := range readers {
+		warm.Go(func() {
+			cmd := exec.CommandContext(ctx, sqlite, append(slices.Clip(flags), uri, warmQuery(share))...)
+			cmd.WaitDelay = time.Second
+			_ = cmd.Run()
+		})
+	}
+	warm.Wait()
+	cmd := exec.CommandContext(ctx, sqlite, append(slices.Clip(flags), "-json", uri, query)...)
 	var stdout capped
 	var stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

@@ -3,11 +3,13 @@ package rucode
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -572,5 +574,31 @@ func TestALinkOrOtherSpacingDoesNotHideThatSomeoneElseSentTheWords(t *testing.T)
 				t.Errorf("author %q, want %q (trouble %q)", got, tc.want, s.Trouble())
 			}
 		})
+	}
+}
+
+func TestTheReadersShareOutEveryUserMessage(t *testing.T) {
+	var rows []row
+	for i := range 3 * readers {
+		rows = append(rows, row{id: uuid(fmt.Sprintf("%02d", i)), thread: "thread-s1", text: "words"})
+	}
+	db := database(t, []string{"s1"}, rows...)
+	read := 0
+	for share := range readers {
+		out, err := exec.Command(sqlite(t), db, warmQuery(share)).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(string(out)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n == len(rows) {
+			t.Errorf("reader %d read every message", share)
+		}
+		read += n
+	}
+	if read != len(rows) {
+		t.Errorf("the readers read %d messages, want %d", read, len(rows))
 	}
 }
