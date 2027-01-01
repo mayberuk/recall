@@ -123,4 +123,4 @@ messages already archived. While RuCode is not running, opening its database can
 `-wal` and `-shm` files beside it. `--mine` returns only what was typed, and the footer counts the
 messages of unknown sender it left out, and says how many are in sessions the database does not
 list. Without a database, answers are as before. With one that cannot be read (locked, slower than
-2 seconds, another layout, no `sqlite3`), the footer says why.
+3 seconds, another layout, no `sqlite3`), the footer says why.

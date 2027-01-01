@@ -26,8 +26,8 @@ import (
 const (
 	// A WAL reader never blocks RuCode's writes, but while it reads, RuCode
 	// cannot truncate its log: so one statement, and a limit. A warm lookup takes
-	// a fraction of it; one cut short leaves its pages cached for the next run.
-	queryTimeout = 2 * time.Second
+	// a fraction of a second; the first after a restart has measured over two.
+	queryTimeout = 3 * time.Second
 	// A locked database is given up on well inside the time a search takes.
 	busyTimeout = ".timeout 100"
 
