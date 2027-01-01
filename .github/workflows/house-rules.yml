@@ -1,0 +1,18 @@
+name: House rules
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  house-rules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: mayberuk/house-rules@7b2beb2074ff286aaea869459765efea4ff05f66 # v1
