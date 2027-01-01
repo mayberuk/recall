@@ -17,6 +17,7 @@ import (
 	"github.com/mayberuk/recall/internal/rank"
 	"github.com/mayberuk/recall/internal/render"
 	"github.com/mayberuk/recall/internal/repo"
+	"github.com/mayberuk/recall/internal/rucode"
 	"github.com/mayberuk/recall/internal/scan"
 	"github.com/mayberuk/recall/internal/schema"
 	"github.com/mayberuk/recall/internal/style"
@@ -78,7 +79,7 @@ func (s *searchFlags) bind(fs *flag.FlagSet) { s.bindFor(fs, "sessions", "sessio
 
 func (s *searchFlags) bindFor(fs *flag.FlagSet, unit, ids string) {
 	s.SearchFlags.Bind(fs)
-	fs.BoolVar(&s.Mine, "mine", s.Mine, "only turns you typed, not yet those sent through RuCode (the same as --author human)")
+	fs.BoolVar(&s.Mine, "mine", s.Mine, "only turns you typed, in RuCode those its database records as typed (the same as --author human)")
 	fs.BoolVar(&s.Exact, "exact", s.Exact, "match terms literally, without stem expansion")
 	fs.BoolVar(&s.AllTerms, "all-terms", s.AllTerms, "require every term, returning nothing rather than the best partial match")
 	fs.Var(&s.Not, "not", "skip turns carrying this term; repeatable")
@@ -246,6 +247,9 @@ type corpus struct {
 	// threadNote says which sessions a RuCode thread id stood for.
 	threadNote string
 
+	// senders names who wrote what RuCode delivered.
+	senders *rucode.Senders
+
 	// startedAt is set on the first line of openCorpus, so the elapsed figure
 	// the stats footer reports covers the archive refresh, the load, every
 	// scan and every probe. It excludes flag parsing before it and the final
@@ -321,11 +325,12 @@ func openCorpus(noUpdate bool, tiers []schema.Tier, sc *render.Scope) (*corpus, 
 	if err != nil {
 		return nil, err
 	}
-	group, err := archive.OpenGroup(sel, archive.Options{Resolve: repo.New().Repo})
+	senders := rucode.Open(rucode.DefaultPath())
+	group, err := archive.OpenGroup(sel, archive.Options{Resolve: repo.New().Repo, Attribute: senders.Attribute})
 	if err != nil {
 		return nil, err
 	}
-	c := &corpus{group: group, tiers: tiers, startedAt: startedAt, scope: sc, agents: sel.Agents, leftOut: sel.Skipped}
+	c := &corpus{group: group, senders: senders, tiers: tiers, startedAt: startedAt, scope: sc, agents: sel.Agents, leftOut: sel.Skipped}
 	if !noUpdate {
 		announceSlowUpdate(os.Stderr, group)
 	}
@@ -572,7 +577,7 @@ func (c *corpus) search(q string, f *searchFlags, mode rank.Mode) (searched, err
 		Exact:      f.Exact,
 		AllTerms:   f.AllTerms,
 		Not:        f.Not,
-		Keep:       f.filter.keep(),
+		Keep:       c.keep(f),
 		Again:      f.filter.again(),
 		CountWords: f.Words,
 	})
@@ -751,11 +756,33 @@ func elapsedMS(startedAt time.Time) float64 {
 	return math.Round(float64(time.Since(startedAt).Microseconds())/100) / 10
 }
 
+// keep is the filter's predicate, which also counts the left-out messages of
+// sessions RuCode's database here does not list.
+func (c *corpus) keep(f *searchFlags) func(*schema.Turn) bool {
+	f.filter.listed = c.senders.Listed
+	return f.filter.keep()
+}
+
+// senderNotes says what RuCode's database could not be asked, and why.
+func (c *corpus) senderNotes() []string {
+	why := c.senders.Trouble()
+	if why == "" {
+		return nil
+	}
+	return []string{fmt.Sprintf(
+		"RuCode's database could not be read (%s), so who sent the messages it delivered was not looked up", why)}
+}
+
 func (c *corpus) notes(f *searchFlags, skipped drops) []string {
 	out := c.agentNotes()
 	if f != nil {
-		out = append(out, skipped.narrowings()...)
+		narrowings := skipped.narrowings()
+		if skipped.unknown > 0 && c.senders.Missing() {
+			narrowings = append(narrowings, "there is no RuCode database here to look up who sent them")
+		}
+		out = append(out, narrowings...)
 	}
+	out = append(out, c.senderNotes()...)
 	if c.threadNote != "" {
 		out = append(out, c.threadNote)
 	}

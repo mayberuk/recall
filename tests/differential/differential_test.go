@@ -230,7 +230,7 @@ var expectedDeltas = []struct {
 		name: "guide",
 		from: "  --author human|assistant|agent|system     --mine is --author human\n",
 		to: "  --author human|assistant|agent|system|unknown     --mine is --author human\n" +
-			"  unknown: sender not recorded (RuCode). --mine leaves it out and says so.\n",
+			"  unknown: RuCode's database proves no sender. --mine leaves it out, says so.\n",
 		reason: "unknown is a new author, and --mine leaves it out.",
 	},
 }
@@ -694,6 +694,7 @@ func (p *pair) runWith(t *testing.T, binary, archive, dir string, args []string,
 		"XDG_DATA_HOME=",
 		"CLAUDE_PROJECTS_DIR=",
 		"CODEX_HOME=",
+		"T3CODE_HOME=",
 		"CLAUDE_CODE_SESSION_ID=",
 		"CODEX_THREAD_ID=",
 		"CODEX_SESSION_ID=",
@@ -888,7 +889,7 @@ func build() (*pair, string, error) {
 		cmd.Dir = corpus.Plants[0].Cwd
 		cmd.Env = append(os.Environ(),
 			"HOME="+p.home, "RECALL_HOME="+w.archive,
-			"XDG_DATA_HOME=", "CLAUDE_PROJECTS_DIR=", "CODEX_HOME=", "CLAUDE_CODE_SESSION_ID=", "NO_COLOR=1",
+			"XDG_DATA_HOME=", "CLAUDE_PROJECTS_DIR=", "CODEX_HOME=", "T3CODE_HOME=", "CLAUDE_CODE_SESSION_ID=", "NO_COLOR=1",
 			"RECALL_AGENT=claude-code", "TZ=UTC")
 		// Exit 1 is a clean miss, which is the expected answer here.
 		if out, err := cmd.CombinedOutput(); err != nil {

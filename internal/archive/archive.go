@@ -70,19 +70,25 @@ type Options struct {
 
 	// Workers caps the parallel reads. Zero picks a default from GOMAXPROCS.
 	Workers int
+
+	// Attribute may rename the author of each turn a View reads; what is
+	// archived does not change. It is called from several goroutines at once and
+	// must not keep the turn's strings.
+	Attribute func(*schema.Turn)
 }
 
 // Store is one agent's archive directory: the compressed turns, the cursor,
 // and the metadata that carries the integrity checksum.
 type Store struct {
-	dir      string
-	root     string
-	extra    []string
-	agent    schema.Agent
-	provider Provider
-	resolve  func(cwd string) string
-	force    bool
-	workers  int
+	dir       string
+	root      string
+	extra     []string
+	agent     schema.Agent
+	provider  Provider
+	resolve   func(cwd string) string
+	attribute func(*schema.Turn)
+	force     bool
+	workers   int
 
 	// failures is the group's, set by OpenGroup.
 	failures *failures
@@ -164,14 +170,15 @@ func Open(opt Options) (*Store, error) {
 		return nil, fperr.New(fperr.AtomicWriteFailed, "cannot create %s: %v", dir, err)
 	}
 	return &Store{
-		dir:      dir,
-		root:     root,
-		extra:    ExtraRoots(provider),
-		agent:    provider.Agent(),
-		provider: provider,
-		resolve:  opt.Resolve,
-		force:    opt.Force,
-		workers:  opt.Workers,
+		dir:       dir,
+		root:      root,
+		extra:     ExtraRoots(provider),
+		agent:     provider.Agent(),
+		provider:  provider,
+		resolve:   opt.Resolve,
+		attribute: opt.Attribute,
+		force:     opt.Force,
+		workers:   opt.Workers,
 	}, nil
 }
 

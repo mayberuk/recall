@@ -331,7 +331,7 @@ func (b *Blocks) read(i int, dst *schema.Batch) error {
 	}
 	dst.Turns, dst.At = dst.Turns[:0], dst.At[:0]
 
-	in := intake{b: b, dst: dst, origin: f.store.agent}
+	in := intake{b: b, dst: dst, origin: f.store.agent, attribute: f.store.attribute}
 	base := decoder{f: frames{b: dst.Buf[:nb]}, left: seg.base.turns, at: place(seg.file, false, seg.base.off)}
 	tail := decoder{f: frames{b: dst.Buf[nb:]}, left: seg.tail.turns, at: place(seg.file, true, seg.tail.off)}
 	if nb == 0 || nt == 0 {
@@ -404,6 +404,8 @@ type intake struct {
 	dst    *schema.Batch
 	origin schema.Agent
 
+	attribute func(*schema.Turn)
+
 	// last remembers keep's answer for the previous repo: neighbouring turns
 	// share one far more often than not.
 	last   string
@@ -432,6 +434,9 @@ func (in *intake) take(at int64) {
 		}
 	}
 	t.Origin = in.origin
+	if in.attribute != nil {
+		in.attribute(t)
+	}
 	in.dst.At = append(in.dst.At, at)
 }
 
@@ -583,7 +588,11 @@ func (v *View) Turn(at int64, textLen int) (schema.Turn, error) {
 		return schema.Turn{}, f.store.unclean(f.tier)
 	}
 	e.Origin = f.store.agent
-	return e.Clone(), nil
+	t := e.Clone()
+	if f.store.attribute != nil {
+		f.store.attribute(&t)
+	}
+	return t, nil
 }
 
 func blockEnd(marks []block, off int64) int64 {

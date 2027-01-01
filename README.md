@@ -116,7 +116,7 @@ Paste this to any agent with shell access:
 | What did we conclude, and why? | `recall turns <query>` · `recall show <session>` |
 | What did that RuCode thread say? | `recall show <thread id or t3-thread:// link>` · `--session` takes the same |
 | What was the command I ran? | `recall turns <words> --tools` (calls that merely searched for it rank lower) |
-| What did I type, in one session or one morning? | `recall turns --session <id> --mine` · `recall turns --mine --since 2026-08-01T09:00 --until 2026-08-01T12:00` (`--mine` does not yet cover messages sent through RuCode) |
+| What did I type, in one session or one morning? | `recall turns --session <id> --mine` · `recall turns --mine --since 2026-08-01T09:00 --until 2026-08-01T12:00` (in RuCode, `--mine` returns what its database records as typed) |
 | When did this first come up? | `recall when <query>` |
 | How did that session behave: failures, tokens, compactions? | `recall stats <session>` |
 | Have I hit this before, anywhere? | `recall find <query> --all` |

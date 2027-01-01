@@ -83,8 +83,45 @@ The calling session is left out of its own searches, found through `CLAUDE_CODE_
 `--author` takes `human`, `assistant`, `agent`, `system` or `unknown`. `agent` is a subagent's
 turn, or a message another agent sent the session.
 
-RuCode records no sender for the messages it delivers, so recall reads the words RuCode puts first
-on them: another agent's is `agent` and a RuCode notice is `system`. The rest are `unknown`. Such a
-message is usually the user's, but can also be a scheduled prompt, or a notice or agent message
-that carries none of those words. It ranks like a typed message. `--mine` returns only what was
-typed, and the footer counts the messages of unknown sender it left out.
+A transcript says nothing about who sent a message RuCode delivered, so recall reads the words
+RuCode puts before or after it: another agent's is `agent`, and a RuCode notice or a scheduled
+prompt is `system`. For the rest it asks RuCode's database
+(`$T3CODE_HOME/userdata/statev2.sqlite`, by default under `~/.t3`) which messages were typed into
+RuCode's web or mobile app, and those are `human`. A transcript and the database share no message
+id, so a message is matched by its session, its words and the hour after it was sent.
+
+A turn that would read as the user's is taken off them in two cases. A slash command reads as typed
+whoever sent it, so it is `agent` when the database records that an agent or a schedule sent it. An
+entry an older recall archived as the user's, opening with RuCode's sender line, takes the sender
+the line names.
+
+What nothing proves stays `unknown`. It is often the user's, and it ranks like a typed message:
+
+- a message RuCode's server or Resume button sends, a guest's, or one sent through a tool
+- a queued message someone edited, and everything typed in that chat for a day after an edit,
+  because any agent can edit the queue and a later delivery can hide which message it changed
+- one RuCode put other words in front of, such as coordinator instructions, a restart note or the
+  history it hands to a session that takes a thread over
+- one whose words someone other than the user also sent in that session (for a slash command,
+  within the same hour)
+- one that is only a quote or an attachment, or that waited more than an hour to be delivered
+- one from a session this database does not list, such as another machine's or login's
+
+Some messages can still read as the user's when someone else sent them:
+
+- what an agent types into RuCode's web app in a browser, which the database records as the user
+- a slash command an agent or a schedule sent, when this database holds no record of it
+- one with no sender line that an older recall archived as the user's
+- what an app embedded in a chat sends once you approve it, or a plugin card when you click it
+- a queued message an agent edited that RuCode fed into a running turn more than a day later
+- a slash command an agent edited into your queued message
+
+What you quote or attach is searched as part of your message, whoever first wrote it. A message you
+end by quoting RuCode's sender line is read as that sender's.
+
+The lookup runs `sqlite3`, opens the database read-only and stores nothing in recall, so it covers
+messages already archived. While RuCode is not running, opening its database can leave SQLite's
+`-wal` and `-shm` files beside it. `--mine` returns only what was typed, and the footer counts the
+messages of unknown sender it left out, and says how many are in sessions the database does not
+list. Without a database, answers are as before. With one that cannot be read (locked, slower than
+3 seconds, another layout, no `sqlite3`), the footer says why.

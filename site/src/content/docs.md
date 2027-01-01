@@ -329,7 +329,7 @@ These apply to `find`, `turns` and `when`.
 |---|---|
 | `--since`, `--until` | `2w`, `3d`, `12h` or a date |
 | `--author` | `human`, `assistant`, `agent` or `system` |
-| `--mine` | only turns you typed; the same as `--author human`. Messages you sent through RuCode are not covered yet |
+| `--mine` | only turns you typed; the same as `--author human`. In RuCode, those its database records as typed |
 | `--agent` | only turns from a subagent whose name contains this |
 | `--branch` | only turns recorded on this git branch |
 | `--repo` | search this repo identity instead of the current one |

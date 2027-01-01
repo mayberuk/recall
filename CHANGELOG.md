@@ -4,6 +4,24 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- **`--mine` works in RuCode.** recall asks RuCode's database who sent each message, read-only,
+  and counts as yours only what was typed into RuCode's web or mobile app. It needs the `sqlite3`
+  program; without it, or without a database it can read, answers are as before and the footer says
+  what could not be looked up. Messages already archived are covered, with no rebuild.
+
+### Fixed
+
+- A message whose sender line RuCode puts after the text, as it does when the text starts like a
+  command, is the agent's or a scheduled prompt's, not of unknown sender.
+- A scheduled prompt is `system`.
+- A slash command an agent or a schedule sent through RuCode is `agent`, not yours, where RuCode's
+  database records it.
+- A message an older recall archived as yours, opening with RuCode's sender line, is the sender's.
+
 ## [1.7.0] - 2026-12-30
 
 Claude Code deletes a session's files after `cleanupPeriodDays`; this release is about the archive
