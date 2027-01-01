@@ -25,8 +25,9 @@ import (
 
 const (
 	// A WAL reader never blocks RuCode's writes, but while it reads, RuCode
-	// cannot truncate its log: so one statement, and a short leash.
-	queryTimeout = 3 * time.Second
+	// cannot truncate its log: so one statement, and a limit. It is wide enough
+	// for a large database read from a cold disk, which takes seconds.
+	queryTimeout = 10 * time.Second
 	busyTimeout  = ".timeout 250"
 
 	// A message reaches the transcript after RuCode stores it, later when it was
