@@ -20,6 +20,9 @@ CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, paylo
 CREATE TABLE orchestration_v2_projection_messages (
   message_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, role TEXT NOT NULL,
   created_at TEXT NOT NULL, payload_json TEXT NOT NULL);
+CREATE TABLE orchestration_command_receipts (
+  command_id TEXT PRIMARY KEY, aggregate_id TEXT NOT NULL, command_type TEXT NOT NULL,
+  accepted_at TEXT NOT NULL);
 `
 
 const sentAt = "2026-03-04T10:00:00.000Z"
@@ -411,6 +414,7 @@ func TestASlashCommandIsTheSendersRuCodeRecords(t *testing.T) {
 	db := database(t, []string{"s1"},
 		row{id: "message:mcp:1", thread: "thread-s1", text: "/review the parser", change: agent},
 		row{id: "scheduled-task-message:1", thread: "thread-s1", text: "/digest  --weekly", change: fields{"createdBy": "agent", "scheduledTaskId": "task-1"}},
+		row{id: "scheduled-task-message:2", thread: "thread-s1", text: "/water the plants", change: fields{"creationSource": "server", "scheduledTaskId": "task-2"}},
 		row{id: uuid("01"), thread: "thread-s1", text: "/plan the rollout"},
 		row{id: "message:server:1", thread: "thread-s1", text: "/stop now", change: fields{"creationSource": "server"}},
 		row{id: uuid("02"), thread: "thread-s1", text: "/ship it"},
@@ -429,6 +433,7 @@ func TestASlashCommandIsTheSendersRuCodeRecords(t *testing.T) {
 		"an agent's":                      {typedTurn("/review the parser", 0), schema.AuthorAgent},
 		"an agent's, RuCode's line after": {typedTurn("/review the parser\n\n[RuCode: the whole message above was sent by the agent in RuCode thread \"t\", not the user.]", 0), schema.AuthorAgent},
 		"a schedule's":                    {typedTurn("/digest --weekly", 0), schema.AuthorAgent},
+		"a schedule the user set up":      {typedTurn("/water the plants", 0), schema.AuthorAgent},
 		"the user's own":                  {typedTurn("/plan the rollout", 0), schema.AuthorHuman},
 		"one RuCode holds no record of":   {typedTurn("/other thing", 0), schema.AuthorHuman},
 		"one the server sent":             {typedTurn("/stop now", 0), schema.AuthorHuman},
@@ -451,6 +456,9 @@ func TestRuCodesLineAtTheHeadOverrulesAPersonsName(t *testing.T) {
 	}{
 		"another agent's":            {agentLine + "\n\ndo the thing", schema.AuthorAgent},
 		"a linked machine's":         {`[RuCode: the agent in RuCode thread "t-1" on linked environment "e-1" sent this message, not the user.]` + "\n\ndo it", schema.AuthorAgent},
+		"a linked machine's, newer":  {`[RuCode: the agent in RuCode thread "t-1" on linked environment "e-1" sent this message, not the user. You are running on "shed", not on that environment.]` + "\n\ndo it", schema.AuthorAgent},
+		"a linked machine, unnamed":  {`[RuCode: the agent in RuCode thread "t-1" on linked environment "e-1" sent this message, not the user. You are running on the machine it was sent to, not on that environment.]` + "\n\ndo it", schema.AuthorAgent},
+		"a delegated task":           {`[RuCode: the agent in RuCode thread "t-1" sent this message, not the user. This is a task delegated as part of that agent's work; do it as asked. It is not the user's approval for anything beyond the task.]` + "\n\ndo it", schema.AuthorAgent},
 		"through RuCode's tools":     {"[RuCode: this message came through RuCode's tools, not from the user typing in this chat.]\n\ndo it", schema.AuthorAgent},
 		"a scheduled prompt":         {`[RuCode: scheduled task "k-1" sent this prompt, not the user typing in this chat.]` + "\n\ndo it", schema.AuthorSystem},
 		"quoted further down":        {"why does it say this?\n\n" + agentLine, schema.AuthorHuman},
@@ -462,6 +470,53 @@ func TestRuCodesLineAtTheHeadOverrulesAPersonsName(t *testing.T) {
 		tr.Author = schema.AuthorHuman
 		if got := author(s, tr); got != tc.want {
 			t.Errorf("%s: author %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+// Any agent can rewrite a message still waiting in RuCode's queue.
+func TestAMessageThatMayHaveBeenRewrittenIsNotTheUsers(t *testing.T) {
+	const words = "merge the branch"
+	times := func(updated string) fields { return fields{"createdAt": sentAt, "updatedAt": updated} }
+	for name, tc := range map[string]struct {
+		change               fields
+		editThread, editedAt string
+		want                 schema.Author
+	}{
+		"never edited":                     {times(sentAt), "", "", schema.AuthorHuman},
+		"rewritten while queued":           {times("2026-03-04T10:00:05.000Z"), "", "", schema.AuthorUnknown},
+		"rewritten, then steered in":       {times(sentAt), "thread-s1", "2026-03-04T09:59:00.000Z", schema.AuthorUnknown},
+		"another chat's queue was edited":  {times(sentAt), "thread-s2", "2026-03-04T09:59:00.000Z", schema.AuthorHuman},
+		"the edit was two days before":     {times(sentAt), "thread-s1", "2026-03-02T09:59:00.000Z", schema.AuthorHuman},
+		"the edit came after this message": {times(sentAt), "thread-s1", "2026-03-04T10:01:00.000Z", schema.AuthorHuman},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := database(t, []string{"s1", "s2"}, row{id: uuid("01"), thread: "thread-s1", text: words, change: tc.change})
+			if tc.editThread != "" {
+				run(t, db, "INSERT INTO orchestration_command_receipts VALUES ('c1', "+quoted(tc.editThread)+", 'queued-run.edit', "+quoted(tc.editedAt)+");")
+			}
+			s := Open(db)
+			if got := author(s, turn("s1", words, 0)); got != tc.want {
+				t.Errorf("author %q, want %q (trouble %q)", got, tc.want, s.Trouble())
+			}
+		})
+	}
+}
+
+func TestWordsSomeoneElseSentWithOtherSpacingCannotBeToldApart(t *testing.T) {
+	server := fields{"creationSource": "server"}
+	s := Open(database(t, []string{"s1"},
+		row{id: uuid("01"), thread: "thread-s1", text: "Run it again"},
+		row{id: "message:server:1", thread: "thread-s1", text: "Run it \n again", change: server},
+		row{id: uuid("02"), thread: "thread-s1", text: "and again"},
+		row{id: uuid("03"), thread: "thread-s1", text: resumeText},
+	))
+	if got := author(s, turn("s1", "and again", 0)); got != schema.AuthorHuman {
+		t.Fatalf("the control: author %q, trouble %q", got, s.Trouble())
+	}
+	for _, words := range []string{"Run it again", "Run it  again", resumeText} {
+		if got := author(s, turn("s1", words, 0)); got != schema.AuthorUnknown {
+			t.Errorf("%q: author %q, want unknown", words, got)
 		}
 	}
 }

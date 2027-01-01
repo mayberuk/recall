@@ -41,20 +41,31 @@ const (
 )
 
 // query lists each thread's sessions, the messages a person typed in RuCode's
-// composer, the other messages that repeat one of those word for word, and the
-// slash commands agents and schedules sent.
+// composer, the other messages that repeat one of those apart from spacing, and
+// the slash commands agents and schedules sent.
 //
 // createdBy "user" alone is not a person typing: RuCode writes it on what its
 // server and its buttons send, on guests' messages and on scheduled ones. Only
 // the composer's sources and its bare uuid ids count.
+//
+// Any agent can rewrite a queued message, which keeps all of that and moves its
+// update time. Steering it into the running turn then resets both times, so the
+// edit's receipt, which names only the chat, rules out the day after it.
 const query = `
 WITH link AS MATERIALIZED (
   SELECT DISTINCT thread_id, json_extract(payload_json, '$.nativeThreadRef.nativeId') AS sid
   FROM orchestration_v2_projection_provider_threads WHERE json_valid(payload_json)),
+edit AS MATERIALIZED (
+  SELECT aggregate_id AS thread_id, accepted_at FROM orchestration_command_receipts
+  WHERE command_type = 'queued-run.edit'),
 typed AS MATERIALIZED (
-  SELECT message_id, thread_id, created_at, json_extract(payload_json, '$.text') AS text
-  FROM orchestration_v2_projection_messages
+  SELECT message_id, thread_id, created_at, json_extract(payload_json, '$.text') AS text,
+    replace(replace(replace(replace(json_extract(payload_json, '$.text'), ' ', ''), char(10), ''), char(13), ''), char(9), '') AS flat
+  FROM orchestration_v2_projection_messages AS message
   WHERE role = 'user' AND json_valid(payload_json)
+    AND json_extract(payload_json, '$.updatedAt') IS json_extract(payload_json, '$.createdAt')
+    AND NOT EXISTS (SELECT 1 FROM edit WHERE edit.thread_id = message.thread_id
+      AND julianday(message.created_at) - julianday(edit.accepted_at) BETWEEN 0 AND 1)
     AND json_extract(payload_json, '$.createdBy') = 'user'
     AND json_extract(payload_json, '$.scheduledTaskId') IS NULL
     AND json_extract(payload_json, '$.creationSource') IN ('web', 'mobile')
@@ -71,7 +82,8 @@ other AS (
   WHERE role = 'user' AND json_valid(payload_json)
     AND thread_id IN (SELECT thread_id FROM link WHERE sid IN
       (SELECT sid FROM link WHERE thread_id IN (SELECT thread_id FROM typed)))
-    AND json_extract(payload_json, '$.text') IN (SELECT text FROM typed)
+    AND replace(replace(replace(replace(json_extract(payload_json, '$.text'), ' ', ''), char(10), ''), char(13), ''), char(9), '')
+      IN (SELECT flat FROM typed)
     AND message_id NOT IN (SELECT message_id FROM typed)),
 sent AS (
   SELECT thread_id, created_at, json_extract(payload_json, '$.text') AS text
@@ -91,6 +103,9 @@ var buttonPrompts = []string{
 	"PLEASE IMPLEMENT THIS PLAN:\n",
 	"[User attached one or more files without additional text.",
 }
+
+// resumeText is all an older RuCode server's Resume button stores.
+const resumeText = "Continue where you left off."
 
 var (
 	// RuCode's links to what a message quotes or attaches, and the labels it puts
@@ -330,11 +345,11 @@ func (s *Senders) index(rows gjson.Result) {
 		return true
 	})
 
-	// A text someone else also sent in a session cannot be told apart there.
+	// Words someone else also sent in a session cannot be told apart there.
 	repeated := map[[2]string]bool{}
 	for _, row := range other {
 		for _, sid := range sessions[row.Get("thread").String()] {
-			repeated[[2]string{sid, row.Get("text").String()}] = true
+			repeated[[2]string{sid, keyOf(row.Get("text").String())}] = true
 		}
 	}
 
@@ -345,21 +360,27 @@ func (s *Senders) index(rows gjson.Result) {
 			if err != nil || pressed(text) {
 				continue
 			}
-			key := squeeze(contextLink.ReplaceAllString(text, ""))
+			key := keyOf(text)
 			if key == "" {
 				continue
 			}
 			for _, sid := range sessions[row.Get("thread").String()] {
-				into[sid] = append(into[sid], message{at: at, key: key, shared: shared(sid, text)})
+				into[sid] = append(into[sid], message{at: at, key: key, shared: shared(sid, key)})
 			}
 		}
 	}
 	s.typed, s.sent = map[string][]message{}, map[string][]message{}
-	file(typed, s.typed, func(sid, text string) bool { return repeated[[2]string{sid, text}] })
+	file(typed, s.typed, func(sid, key string) bool { return repeated[[2]string{sid, key}] })
 	file(sent, s.sent, func(string, string) bool { return false })
 }
 
+// keyOf is what a stored message and a transcript turn are compared by.
+func keyOf(text string) string { return squeeze(contextLink.ReplaceAllString(text, "")) }
+
 func pressed(text string) bool {
+	if text == resumeText {
+		return true
+	}
 	for _, p := range buttonPrompts {
 		if strings.HasPrefix(text, p) {
 			return true

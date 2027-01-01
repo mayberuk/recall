@@ -61,6 +61,7 @@ func ruCodeDatabase(t *testing.T, messages ...stored) {
 	}
 	sql := `CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, payload_json TEXT);
 CREATE TABLE orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY, thread_id TEXT, role TEXT, created_at TEXT, payload_json TEXT);
+CREATE TABLE orchestration_command_receipts (command_id TEXT PRIMARY KEY, aggregate_id TEXT, command_type TEXT, accepted_at TEXT);
 INSERT INTO orchestration_v2_projection_provider_threads VALUES ('t1', '{"nativeThreadRef":{"nativeId":"` + typedSession + `"}}');
 `
 	for i, m := range messages {

@@ -73,6 +73,8 @@ func RuCodeNote(text string) schema.Author {
 // senderLine is each line RuCode writes before a message, whole.
 var senderLine = regexp.MustCompile(`^\[RuCode: (?:` +
 	`the agent in RuCode thread "[^"\n]*"(?: on linked environment "[^"\n]*")? sent this message, not the user\.` +
+	`(?: You are running on (?:"[^"\n]*"|the machine it was sent to), not on that environment\.` +
+	`| This is a task delegated as part of that agent's work; do it as asked\. It is not the user's approval for anything beyond the task\.)?` +
 	`|this message came through RuCode's tools, not from the user typing in this chat\.` +
 	`|(scheduled task "[^"\n]*" sent this prompt, not the user typing in this chat\.)` +
 	`)\](?:\n|$)`)

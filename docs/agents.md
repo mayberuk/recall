@@ -97,7 +97,9 @@ the line names.
 
 What nothing proves stays `unknown`. It is often the user's, and it ranks like a typed message:
 
-- a message sent by a RuCode button, a guest, or a tool other than the web and mobile apps
+- a message RuCode's server or Resume button sends, a guest's, or one sent through a tool
+- a queued message someone edited, and for a day any message RuCode steers into a running turn in
+  that chat, because an agent can edit the queue too
 - one RuCode put other words in front of, such as coordinator instructions, a restart note or the
   history it hands to a session that takes a thread over
 - one whose words someone other than the user also sent in that session (for a slash command,
@@ -110,11 +112,15 @@ Some messages can still read as the user's when someone else sent them:
 - what an agent types into RuCode's web app in a browser, which the database records as the user
 - a slash command an agent or a schedule sent, when this database holds no record of it
 - one with no sender line that an older recall archived as the user's
+- what an app embedded in a chat, or a plugin card, sends once you approve it
+- a slash command an agent edited into your queued message
 
-What you quote or attach is searched as part of your message, whoever first wrote it.
+What you quote or attach is searched as part of your message, whoever first wrote it. A message you
+end by quoting RuCode's sender line is read as that sender's.
 
-The lookup runs `sqlite3`, opens the database read-only and stores nothing, so it covers messages
-already archived. `--mine` returns only what was typed, and the footer counts the messages of
-unknown sender it left out, and says how many are in sessions the database does not list. Without
-a database, answers are as before. With one that cannot be read (locked, another layout, no
-`sqlite3`), the footer says why.
+The lookup runs `sqlite3`, opens the database read-only and stores nothing in recall, so it covers
+messages already archived. While RuCode is not running, opening its database can leave SQLite's
+`-wal` and `-shm` files beside it. `--mine` returns only what was typed, and the footer counts the
+messages of unknown sender it left out, and says how many are in sessions the database does not
+list. Without a database, answers are as before. With one that cannot be read (locked, slower than
+2 seconds, another layout, no `sqlite3`), the footer says why.
