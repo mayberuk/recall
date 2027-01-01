@@ -454,17 +454,18 @@ func TestRuCodesLineAtTheHeadOverrulesAPersonsName(t *testing.T) {
 		text string
 		want schema.Author
 	}{
-		"another agent's":            {agentLine + "\n\ndo the thing", schema.AuthorAgent},
-		"a linked machine's":         {`[RuCode: the agent in RuCode thread "t-1" on linked environment "e-1" sent this message, not the user.]` + "\n\ndo it", schema.AuthorAgent},
-		"a linked machine's, newer":  {`[RuCode: the agent in RuCode thread "t-1" on linked environment "e-1" sent this message, not the user. You are running on "shed", not on that environment.]` + "\n\ndo it", schema.AuthorAgent},
-		"a linked machine, unnamed":  {`[RuCode: the agent in RuCode thread "t-1" on linked environment "e-1" sent this message, not the user. You are running on the machine it was sent to, not on that environment.]` + "\n\ndo it", schema.AuthorAgent},
-		"a delegated task":           {`[RuCode: the agent in RuCode thread "t-1" sent this message, not the user. This is a task delegated as part of that agent's work; do it as asked. It is not the user's approval for anything beyond the task.]` + "\n\ndo it", schema.AuthorAgent},
-		"through RuCode's tools":     {"[RuCode: this message came through RuCode's tools, not from the user typing in this chat.]\n\ndo it", schema.AuthorAgent},
-		"a scheduled prompt":         {`[RuCode: scheduled task "k-1" sent this prompt, not the user typing in this chat.]` + "\n\ndo it", schema.AuthorSystem},
-		"quoted further down":        {"why does it say this?\n\n" + agentLine, schema.AuthorHuman},
-		"quoted later in the line":   {"it says " + agentLine, schema.AuthorHuman},
-		"quoted and carried on":      {agentLine + " is what I mean", schema.AuthorHuman},
-		"not RuCode's whole wording": {`[RuCode: the agent in RuCode thread "t-1" is stuck]` + "\n\nlook", schema.AuthorHuman},
+		"another agent's":             {agentLine + "\n\ndo the thing", schema.AuthorAgent},
+		"a linked machine's":          {`[RuCode: the agent in RuCode thread "t-1" on linked environment "e-1" sent this message, not the user.]` + "\n\ndo it", schema.AuthorAgent},
+		"a linked machine's, newer":   {`[RuCode: the agent in RuCode thread "t-1" on linked environment "e-1" sent this message, not the user. You are running on "shed", not on that environment.]` + "\n\ndo it", schema.AuthorAgent},
+		"a machine named with quotes": {`[RuCode: the agent in RuCode thread "t-1" on linked environment "e-1" sent this message, not the user. You are running on "the \"big\" one", not on that environment.]` + "\n\ndo it", schema.AuthorAgent},
+		"a linked machine, unnamed":   {`[RuCode: the agent in RuCode thread "t-1" on linked environment "e-1" sent this message, not the user. You are running on the machine it was sent to, not on that environment.]` + "\n\ndo it", schema.AuthorAgent},
+		"a delegated task":            {`[RuCode: the agent in RuCode thread "t-1" sent this message, not the user. This is a task delegated as part of that agent's work; do it as asked. It is not the user's approval for anything beyond the task.]` + "\n\ndo it", schema.AuthorAgent},
+		"through RuCode's tools":      {"[RuCode: this message came through RuCode's tools, not from the user typing in this chat.]\n\ndo it", schema.AuthorAgent},
+		"a scheduled prompt":          {`[RuCode: scheduled task "k-1" sent this prompt, not the user typing in this chat.]` + "\n\ndo it", schema.AuthorSystem},
+		"quoted further down":         {"why does it say this?\n\n" + agentLine, schema.AuthorHuman},
+		"quoted later in the line":    {"it says " + agentLine, schema.AuthorHuman},
+		"quoted and carried on":       {agentLine + " is what I mean", schema.AuthorHuman},
+		"not RuCode's whole wording":  {`[RuCode: the agent in RuCode thread "t-1" is stuck]` + "\n\nlook", schema.AuthorHuman},
 	} {
 		tr := turn("s1", tc.text, 0)
 		tr.Author = schema.AuthorHuman
@@ -495,6 +496,29 @@ func TestAMessageThatMayHaveBeenRewrittenIsNotTheUsers(t *testing.T) {
 			if tc.editThread != "" {
 				run(t, db, "INSERT INTO orchestration_command_receipts VALUES ('c1', "+quoted(tc.editThread)+", 'queued-run.edit', "+quoted(tc.editedAt)+");")
 			}
+			s := Open(db)
+			if got := author(s, turn("s1", words, 0)); got != tc.want {
+				t.Errorf("author %q, want %q (trouble %q)", got, tc.want, s.Trouble())
+			}
+		})
+	}
+}
+
+// Every send leaves a receipt at its message's own time, so only an edit's may count.
+func TestOnlyAnEditsReceiptRulesOutADay(t *testing.T) {
+	const words = "merge the branch"
+	for name, tc := range map[string]struct {
+		command, at string
+		want        schema.Author
+	}{
+		"the message's own send":         {"message.dispatch", sentAt, schema.AuthorHuman},
+		"an edit 23 hours before":        {"queued-run.edit", "2026-03-03T11:00:00.000Z", schema.AuthorUnknown},
+		"an edit 25 hours before":        {"queued-run.edit", "2026-03-03T09:00:00.000Z", schema.AuthorHuman},
+		"another command the day before": {"queued-run.cancel", "2026-03-04T09:00:00.000Z", schema.AuthorHuman},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := database(t, []string{"s1"}, row{id: uuid("01"), thread: "thread-s1", text: words})
+			run(t, db, "INSERT INTO orchestration_command_receipts VALUES ('c1', 'thread-s1', "+quoted(tc.command)+", "+quoted(tc.at)+");")
 			s := Open(db)
 			if got := author(s, turn("s1", words, 0)); got != tc.want {
 				t.Errorf("author %q, want %q (trouble %q)", got, tc.want, s.Trouble())

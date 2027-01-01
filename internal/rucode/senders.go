@@ -40,17 +40,8 @@ const (
 	answerCap = 256 << 20
 )
 
-// query lists each thread's sessions, the messages a person typed in RuCode's
-// composer, the other messages that repeat one of those apart from spacing, and
-// the slash commands agents and schedules sent.
-//
-// createdBy "user" alone is not a person typing: RuCode writes it on what its
-// server and its buttons send, on guests' messages and on scheduled ones. Only
-// the composer's sources and its bare uuid ids count.
-//
-// Any agent can rewrite a queued message, which keeps all of that and moves its
-// update time. Steering it into the running turn then resets both times, so the
-// edit's receipt, which names only the chat, rules out the day after it.
+// createdBy "user" is also on what buttons, guests and schedules send, and survives an agent's edit
+// of a queued message. An edit's receipt names only the chat, hence the whole day it rules out.
 const query = `
 WITH link AS MATERIALIZED (
   SELECT DISTINCT thread_id, json_extract(payload_json, '$.nativeThreadRef.nativeId') AS sid

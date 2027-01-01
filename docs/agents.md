@@ -98,8 +98,8 @@ the line names.
 What nothing proves stays `unknown`. It is often the user's, and it ranks like a typed message:
 
 - a message RuCode's server or Resume button sends, a guest's, or one sent through a tool
-- a queued message someone edited, and for a day any message RuCode steers into a running turn in
-  that chat, because an agent can edit the queue too
+- a queued message someone edited, and everything typed in that chat for a day after an edit,
+  because any agent can edit the queue and a later delivery can hide which message it changed
 - one RuCode put other words in front of, such as coordinator instructions, a restart note or the
   history it hands to a session that takes a thread over
 - one whose words someone other than the user also sent in that session (for a slash command,
@@ -112,7 +112,8 @@ Some messages can still read as the user's when someone else sent them:
 - what an agent types into RuCode's web app in a browser, which the database records as the user
 - a slash command an agent or a schedule sent, when this database holds no record of it
 - one with no sender line that an older recall archived as the user's
-- what an app embedded in a chat, or a plugin card, sends once you approve it
+- what an app embedded in a chat sends once you approve it, or a plugin card when you click it
+- a queued message an agent edited that RuCode fed into a running turn more than a day later
 - a slash command an agent edited into your queued message
 
 What you quote or attach is searched as part of your message, whoever first wrote it. A message you
