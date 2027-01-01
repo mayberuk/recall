@@ -63,7 +63,7 @@ WHAT IS SEARCHED, AND WHAT IS NOT
 NARROWING
   --since 2w --until 3d      also 12h, 45min, 2026-08-01, 2026-08-01T09:30 (UTC)
   --author human|assistant|agent|system|unknown     --mine is --author human
-  unknown: sender not recorded (RuCode). --mine leaves it out and says so.
+  unknown: RuCode's database proves no sender. --mine leaves it out, says so.
   --branch <name>   --agent <name>   --session <id>   --repo <name>
 
 CONTEXT COST
