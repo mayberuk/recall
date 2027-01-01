@@ -174,6 +174,7 @@ func TestATypedRowDoesNotReachBeyondItsOwnMessage(t *testing.T) {
 		row{id: "message:mcp:1", thread: "thread-s2", text: "yes please", change: fields{"createdBy": "agent", "creationSource": "server"}},
 		row{id: uuid("03"), thread: "thread-s1", text: plan},
 		row{id: uuid("04"), thread: "thread-s1", text: "[quoted](t3-context://v1/citation/c1)"},
+		row{id: uuid("05"), thread: "thread-s1", text: "[quoted](t3-context://v1/citation/c2) ..."},
 	)
 	s := Open(db)
 	if got := author(s, turn("s1", words, 0)); got != schema.AuthorHuman {
@@ -187,6 +188,7 @@ func TestATypedRowDoesNotReachBeyondItsOwnMessage(t *testing.T) {
 		"more than was typed":                    turn("s1", words+" and drop the table", 0),
 		"an agent's plan behind a button":        turn("s1", plan, 0),
 		"a quote alone, which has no words left": turn("s1", "[assistant-quote-1]", 0),
+		"only punctuation left beside a quote":   turn("s1", "[assistant-quote-1] ...", 0),
 		"no time on the record":                  {Session: "s1", Text: words, Tier: schema.TierConversation, Author: schema.AuthorUnknown},
 	} {
 		if got := author(s, tc); got != schema.AuthorUnknown {
