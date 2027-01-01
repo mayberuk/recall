@@ -147,16 +147,21 @@ type filter struct {
 	// for the query being asked, and it gets worse the more it is used.
 	dropRecall bool
 
+	// listed reports whether RuCode's database knows a session, nil when no
+	// command asked for the count.
+	listed func(session string) bool
+
 	// dropped counts what each default exclusion actually removed, so the
 	// coverage line reports a narrowing that happened rather than one that was
 	// merely configured.
 	dropped *dropCounts
 }
 
-type drops struct{ self, recall, unknown int }
+// unlisted is the part of unknown whose session RuCode's database does not list.
+type drops struct{ self, recall, unknown, unlisted int }
 
 // dropCounts is drops as the scan's parallel workers bump it.
-type dropCounts struct{ self, recall, unknown atomic.Int64 }
+type dropCounts struct{ self, recall, unknown, unlisted atomic.Int64 }
 
 // snapshot is what the exclusions have removed so far, from every search that was
 // given keep.
@@ -165,9 +170,10 @@ func (f filter) snapshot() drops {
 		return drops{}
 	}
 	return drops{
-		self:    int(f.dropped.self.Load()),
-		recall:  int(f.dropped.recall.Load()),
-		unknown: int(f.dropped.unknown.Load()),
+		self:     int(f.dropped.self.Load()),
+		recall:   int(f.dropped.recall.Load()),
+		unknown:  int(f.dropped.unknown.Load()),
+		unlisted: int(f.dropped.unlisted.Load()),
 	}
 }
 
@@ -206,6 +212,9 @@ func (f *filter) accepts(dropped *dropCounts) func(*schema.Turn) bool {
 		// a human-only search is counted: only if nothing else would have.
 		if f.author == schema.AuthorHuman && t.Author == schema.AuthorUnknown && f.admits(t, &dropCounts{}) {
 			dropped.unknown.Add(1)
+			if f.listed != nil && !f.listed(t.Session) {
+				dropped.unlisted.Add(1)
+			}
 		}
 		return false
 	}
@@ -325,6 +334,11 @@ func (d drops) narrowings() []string {
 		out = append(out, fmt.Sprintf(
 			"left out %d %s of unknown sender (--author unknown shows them)",
 			d.unknown, plural(d.unknown, "message", "messages")))
+	}
+	if d.unlisted > 0 {
+		out = append(out, fmt.Sprintf(
+			"%d of those are in sessions RuCode's database here does not list (another machine or login, or not RuCode's)",
+			d.unlisted))
 	}
 	return out
 }

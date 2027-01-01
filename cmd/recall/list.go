@@ -41,7 +41,7 @@ func (c *turnsCmd) list(out io.Writer, nextPage func(skip int) string) (err erro
 	}
 
 	res, set, err := scan.SearchSource(corp.src, scan.Query{
-		Tiers: corp.tiers, ListAll: true, Keep: f.filter.keep(), CountWords: f.Words,
+		Tiers: corp.tiers, ListAll: true, Keep: corp.keep(f), CountWords: f.Words,
 	})
 	if err != nil {
 		return err

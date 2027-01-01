@@ -1,0 +1,385 @@
+package rucode
+
+import (
+	"bufio"
+	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mayberuk/recall/internal/schema"
+)
+
+const layout = `
+CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, payload_json TEXT NOT NULL);
+CREATE TABLE orchestration_v2_projection_messages (
+  message_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, role TEXT NOT NULL,
+  created_at TEXT NOT NULL, payload_json TEXT NOT NULL);
+`
+
+const sentAt = "2026-03-04T10:00:00.000Z"
+
+type fields = map[string]any
+
+// row is one stored message: typed in the composer unless change says otherwise.
+type row struct {
+	id, thread, text string
+	change           fields
+}
+
+func uuid(n string) string { return "00000000-0000-4000-8000-0000000000" + n }
+
+func sqlite(t *testing.T) string {
+	t.Helper()
+	path, err := exec.LookPath("sqlite3")
+	if err != nil {
+		t.Skip("sqlite3 is not installed")
+	}
+	return path
+}
+
+func quoted(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+
+func run(t *testing.T, db, statements string) {
+	t.Helper()
+	cmd := exec.Command(sqlite(t), "-batch", db)
+	cmd.Stdin = strings.NewReader(statements)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("sqlite3: %v\n%s", err, out)
+	}
+}
+
+func encoded(t *testing.T, v any) string {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// database holds one thread per session, named thread-<session>.
+func database(t *testing.T, sessions []string, rows ...row) string {
+	t.Helper()
+	db := filepath.Join(t.TempDir(), "state.sqlite")
+	sql := layout
+	for _, s := range sessions {
+		sql += "INSERT INTO orchestration_v2_projection_provider_threads VALUES (" +
+			quoted("thread-"+s) + "," + quoted(encoded(t, fields{"nativeThreadRef": fields{"nativeId": s}})) + ");\n"
+	}
+	for _, r := range rows {
+		payload := fields{"text": r.text, "createdBy": "user", "creationSource": "web"}
+		for k, v := range r.change {
+			payload[k] = v
+		}
+		sql += "INSERT INTO orchestration_v2_projection_messages VALUES (" + quoted(r.id) + "," +
+			quoted(r.thread) + ",'user'," + quoted(sentAt) + "," + quoted(encoded(t, payload)) + ");\n"
+	}
+	run(t, db, sql)
+	return db
+}
+
+func turn(session, text string, after time.Duration) schema.Turn {
+	sent, _ := time.Parse(time.RFC3339, sentAt)
+	return schema.Turn{
+		Session: session, Text: text, TS: sent.Add(after).Format(time.RFC3339Nano),
+		Tier: schema.TierConversation, Author: schema.AuthorUnknown,
+	}
+}
+
+func author(s *Senders, t schema.Turn) schema.Author {
+	s.Attribute(&t)
+	return t.Author
+}
+
+func TestATypedMessageIsTheUsersHoweverRuCodeDressedIt(t *testing.T) {
+	db := database(t, []string{"s1"},
+		row{id: uuid("01"), thread: "thread-s1", text: "ship the blue one"},
+		row{id: uuid("02"), thread: "thread-s1", text: "why is ![shot.png](t3-context://v1/image/abc) so narrow"},
+		row{id: uuid("03"), thread: "thread-s1", text: "read [the plan](t3-context://v1/note/n1) first", change: fields{"creationSource": "mobile"}},
+		row{id: uuid("04"), thread: "thread-s1", text: "/review the parser"},
+	)
+	s := Open(db)
+	for name, tc := range map[string]struct {
+		text  string
+		after time.Duration
+	}{
+		"plain":                     {"ship the blue one", time.Second},
+		"queued behind a turn":      {"ship the blue one", 40 * time.Minute},
+		"clock a little behind":     {"ship the blue one", -2 * time.Second},
+		"after a coordinator block": {"<external_rucode_coordinator>You are watched.</external_rucode_coordinator>\n\nship the blue one", 0},
+		"after Chief's blocks":      {"<external_rucode_chief>rules</external_rucode_chief>\n<external_rucode_chief_state>state</external_rucode_chief_state>\nship the blue one", 0},
+		"after a restart note":      {"Note: the RuCode server restarted, and a task was lost.\n\nUser message:\nship the blue one", 0},
+		"after a handoff history":   {"Context handoff (full_thread_summary):\n\n[Historical user; user_message]\nold\n\nUser message:\nolder\n\nUser message:\nship the blue one", 0},
+		"an image and its records":  {"why is [Image: shot.png; ref=image_1] so narrow\n\n<t3_context version=\"1\">\n<context kind=\"image\" id=\"image_1\"/>\n</t3_context>", 0},
+		"with a saved attachment":   {"ship the blue one\n\n[Attached image \"a.png\" is saved at: /tmp/a.png]", 0},
+		"a link kept as its label":  {"read [the plan; ref=note_n1] first", 0},
+		"a command":                 {"/review the parser", 0},
+	} {
+		if got := author(s, turn("s1", tc.text, tc.after)); got != schema.AuthorHuman {
+			t.Errorf("%s: author %q, want human", name, got)
+		}
+	}
+	if s.Trouble() != "" || s.Missing() {
+		t.Errorf("a readable database was reported: trouble %q, missing %v", s.Trouble(), s.Missing())
+	}
+}
+
+func TestWhatThePersonDidNotTypeIsNeverTheirs(t *testing.T) {
+	const words = "deploy the green one"
+	for name, r := range map[string]row{
+		"an agent's":                {change: fields{"createdBy": "agent", "creationSource": "mcp"}},
+		"the server's own":          {change: fields{"creationSource": "server"}},
+		"a provider's":              {change: fields{"creationSource": "provider"}},
+		"sent through a tool":       {change: fields{"creationSource": "mcp"}},
+		"a system notice":           {change: fields{"createdBy": "system"}},
+		"a scheduled prompt":        {change: fields{"scheduledTaskId": "task-1"}},
+		"relayed from another chat": {change: fields{"senderThreadId": "thread-x"}},
+		"a monitor's notification":  {change: fields{"notification": fields{"source": "monitor"}}},
+		"a finished delegated task": {change: fields{"delegatedCompletion": fields{"taskIds": []string{"x"}}}},
+		"RuCode's own compaction":   {change: fields{"idleCompaction": "beforeCacheExpires"}},
+		"a guest's":                 {change: fields{"context": fields{"guest": fields{"name": "Sam"}}}},
+		"copied from another chat":  {change: fields{"context": fields{"copiedFrom": fields{"threadId": "x"}}}},
+		"an answer to a question":   {id: "message:question-answer:q1:1"},
+		"a decision button":         {id: "message:plugin-decision:d1:1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if r.id == "" {
+				r.id = uuid("10")
+			}
+			r.thread, r.text = "thread-s1", words
+			s := Open(database(t, []string{"s1"}, r,
+				row{id: uuid("11"), thread: "thread-s1", text: "the control"}))
+			if got := author(s, turn("s1", "the control", 0)); got != schema.AuthorHuman {
+				t.Fatalf("the typed control: author %q, trouble %q: the database was not read", got, s.Trouble())
+			}
+			if got := author(s, turn("s1", words, 0)); got != schema.AuthorUnknown {
+				t.Errorf("author %q, want unknown", got)
+			}
+		})
+	}
+}
+
+func TestATypedRowDoesNotReachBeyondItsOwnMessage(t *testing.T) {
+	const words = "run it again"
+	const plan = "PLEASE IMPLEMENT THIS PLAN:\n1. delete the cache"
+	db := database(t, []string{"s1", "s2"},
+		row{id: uuid("01"), thread: "thread-s1", text: words},
+		row{id: uuid("02"), thread: "thread-s2", text: "yes please"},
+		row{id: "message:mcp:1", thread: "thread-s2", text: "yes please", change: fields{"createdBy": "agent", "creationSource": "server"}},
+		row{id: uuid("03"), thread: "thread-s1", text: plan},
+		row{id: uuid("04"), thread: "thread-s1", text: "[quoted](t3-context://v1/citation/c1)"},
+	)
+	s := Open(db)
+	if got := author(s, turn("s1", words, 0)); got != schema.AuthorHuman {
+		t.Fatalf("the control: author %q, trouble %q", got, s.Trouble())
+	}
+	for name, tc := range map[string]schema.Turn{
+		"longer than a queue waits":              turn("s1", words, 2*time.Hour),
+		"before it was sent":                     turn("s1", words, -time.Minute),
+		"the same words in another session":      turn("s2", words, 0),
+		"words an agent also sent in this chat":  turn("s2", "yes please", 0),
+		"more than was typed":                    turn("s1", words+" and drop the table", 0),
+		"an agent's plan behind a button":        turn("s1", plan, 0),
+		"a quote alone, which has no words left": turn("s1", "[assistant-quote-1]", 0),
+		"no time on the record":                  {Session: "s1", Text: words, Tier: schema.TierConversation, Author: schema.AuthorUnknown},
+	} {
+		if got := author(s, tc); got != schema.AuthorUnknown {
+			t.Errorf("%s: author %q, want unknown", name, got)
+		}
+	}
+}
+
+func TestOnlyUnknownConversationTurnsAreRenamed(t *testing.T) {
+	s := Open(database(t, []string{"s1"}, row{id: uuid("01"), thread: "thread-s1", text: "hello there"}))
+	agent := turn("s1", "hello there", 0)
+	agent.Author = schema.AuthorAgent
+	result := turn("s1", "hello there", 0)
+	result.Tier = schema.TierResult
+	if got := author(s, agent); got != schema.AuthorAgent {
+		t.Errorf("an agent's turn became %q", got)
+	}
+	if got := author(s, result); got != schema.AuthorUnknown {
+		t.Errorf("a tool result became %q", got)
+	}
+}
+
+func TestASenderLineAfterTheTextNeedsNoDatabase(t *testing.T) {
+	s := Open(filepath.Join(t.TempDir(), "none"))
+	got := author(s, turn("s1", "/dp go [RuCode: the whole message above was sent by the agent in RuCode thread \"x\", not the user.]", 0))
+	if got != schema.AuthorAgent {
+		t.Errorf("author %q, want agent", got)
+	}
+	if s.Missing() {
+		t.Error("the database was looked for, and the words had already answered")
+	}
+}
+
+func TestADatabaseThatIsNotThereIsMissingNotBroken(t *testing.T) {
+	for name, path := range map[string]string{"no file": filepath.Join(t.TempDir(), "none"), "no home": ""} {
+		s := Open(path)
+		if s.Missing() {
+			t.Errorf("%s: missing before anything asked", name)
+		}
+		if got := author(s, turn("s1", "hi", 0)); got != schema.AuthorUnknown {
+			t.Errorf("%s: author %q", name, got)
+		}
+		if !s.Missing() || s.Trouble() != "" {
+			t.Errorf("%s: missing %v, trouble %q", name, s.Missing(), s.Trouble())
+		}
+		if !s.Listed("s1") {
+			t.Errorf("%s: a session was called unlisted by a database never read", name)
+		}
+	}
+}
+
+func TestADatabaseThatCannotBeReadSaysWhy(t *testing.T) {
+	sqlite(t)
+	dir := t.TempDir()
+	garbage := filepath.Join(dir, "garbage")
+	if err := os.WriteFile(garbage, []byte(strings.Repeat("not a database ", 100)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(dir, "other")
+	run(t, other, "CREATE TABLE something_else (x);")
+	for name, tc := range map[string]struct{ path, want string }{
+		"not a database": {garbage, "sqlite3 could not read it"},
+		"another layout": {other, "its layout is not one this recall knows"},
+	} {
+		s := Open(tc.path)
+		if got := author(s, turn("s1", "hi", 0)); got != schema.AuthorUnknown {
+			t.Errorf("%s: author %q", name, got)
+		}
+		if s.Trouble() != tc.want || s.Missing() {
+			t.Errorf("%s: trouble %q, missing %v, want %q", name, s.Trouble(), s.Missing(), tc.want)
+		}
+	}
+}
+
+// writer keeps a sqlite3 open on db after running statements, as a running
+// RuCode does, and closes it when the test ends.
+func writer(t *testing.T, db, statements string) {
+	t.Helper()
+	cmd := exec.Command(sqlite(t), "-batch", db)
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = in.Close()
+		_ = cmd.Wait()
+	})
+	if _, err := io.WriteString(in, statements+"\n.print held\n"); err != nil {
+		t.Fatal(err)
+	}
+	lines := bufio.NewScanner(out)
+	for lines.Scan() {
+		if lines.Text() == "held" {
+			return
+		}
+	}
+	t.Fatal("sqlite3 ended before it held the database")
+}
+
+func TestALockedDatabaseIsGivenUpOn(t *testing.T) {
+	db := database(t, []string{"s1"}, row{id: uuid("01"), thread: "thread-s1", text: "hello there"})
+	writer(t, db, "PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;")
+	s := Open(db)
+	began := time.Now()
+	if got := author(s, turn("s1", "hello there", 0)); got != schema.AuthorUnknown {
+		t.Errorf("author %q", got)
+	}
+	if s.Trouble() != "it is locked" {
+		t.Errorf("trouble %q", s.Trouble())
+	}
+	if took := time.Since(began); took > queryTimeout {
+		t.Errorf("waited %s on a lock", took)
+	}
+}
+
+func TestADatabaseBeingWrittenIsStillReadAndNeverHeld(t *testing.T) {
+	db := database(t, []string{"s1"}, row{id: uuid("01"), thread: "thread-s1", text: "hello there"})
+	run(t, db, "PRAGMA journal_mode=WAL;")
+	writer(t, db, "PRAGMA journal_mode=WAL; BEGIN IMMEDIATE; DELETE FROM orchestration_v2_projection_messages;")
+	s := Open(db)
+	if got := author(s, turn("s1", "hello there", 0)); got != schema.AuthorHuman {
+		t.Errorf("author %q, trouble %q: the committed row was not read", got, s.Trouble())
+	}
+}
+
+func TestWithoutSqlite3TheSenderStaysUnknownAndSaysSo(t *testing.T) {
+	db := database(t, nil)
+	t.Setenv("PATH", t.TempDir())
+	s := Open(db)
+	if got := author(s, turn("s1", "hi", 0)); got != schema.AuthorUnknown {
+		t.Errorf("author %q", got)
+	}
+	if s.Trouble() != "the sqlite3 program is not installed" {
+		t.Errorf("trouble %q", s.Trouble())
+	}
+}
+
+func TestASqlite3ThatMisbehavesIsReported(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in is a shell script")
+	}
+	for name, tc := range map[string]struct{ script, want string }{
+		"never answers":   {"exec sleep 30", "sqlite3 did not answer within 200ms"},
+		"is too old":      {"echo 'sqlite3: Error: unknown option: -json' >&2; exit 1", "this sqlite3 is too old"},
+		"prints nonsense": {"echo '[{'", "sqlite3 answered with something other than JSON"},
+	} {
+		bin := t.TempDir()
+		if err := os.WriteFile(filepath.Join(bin, "sqlite3"), []byte("#!/bin/sh\n"+tc.script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+"/usr/bin"+string(os.PathListSeparator)+"/bin")
+		s := Open(filepath.Join(bin, "sqlite3"))
+		s.timeout = 200 * time.Millisecond
+		author(s, turn("s1", "hi", 0))
+		if s.Trouble() != tc.want {
+			t.Errorf("%s: trouble %q, want %q", name, s.Trouble(), tc.want)
+		}
+	}
+}
+
+func TestAnUnlistedSessionIsOneTheDatabaseDoesNotKnow(t *testing.T) {
+	s := Open(database(t, []string{"s1"}))
+	if !s.Listed("s1") {
+		t.Errorf("a listed session was not, trouble %q", s.Trouble())
+	}
+	if s.Listed("from-another-machine") {
+		t.Error("a session the database does not hold was called listed")
+	}
+}
+
+func TestNoSendersClaimNothing(t *testing.T) {
+	var s *Senders
+	if !s.Listed("s1") || s.Missing() || s.Trouble() != "" {
+		t.Errorf("listed %v, missing %v, trouble %q", s.Listed("s1"), s.Missing(), s.Trouble())
+	}
+}
+
+func TestTheDefaultPathFollowsRuCodesHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("T3CODE_HOME", home)
+	if got, want := DefaultPath(), filepath.Join(home, "userdata", "statev2.sqlite"); got != want {
+		t.Errorf("with T3CODE_HOME: %q, want %q", got, want)
+	}
+	t.Setenv("T3CODE_HOME", "")
+	t.Setenv("HOME", home)
+	if got, want := DefaultPath(), filepath.Join(home, ".t3", "userdata", "statev2.sqlite"); got != want && runtime.GOOS != "windows" {
+		t.Errorf("without it: %q, want %q", got, want)
+	}
+}

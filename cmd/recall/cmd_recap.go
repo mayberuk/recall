@@ -925,7 +925,7 @@ func recapCoverage(c *corpus, v render.Recap, pick string) render.Coverage {
 		ArchiveReaches:   c.coverage.ReachesBeforeLive(),
 		Refreshed:        c.refreshed,
 		RefreshedAgo:     c.refreshedAgo,
-		Notes:            c.agentNotes(),
+		Notes:            append(c.agentNotes(), c.senderNotes()...),
 	}
 	r := v.Read
 	switch r.Delivery {

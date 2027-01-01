@@ -70,6 +70,7 @@ func resume(args []string, out, errw io.Writer) (err error) {
 	if err != nil {
 		return err
 	}
+	view.Notes = append(view.Notes, c.senderNotes()...)
 	if c.threadNote != "" {
 		view.Notes = append(view.Notes, c.threadNote)
 	}
