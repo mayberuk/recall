@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.8.0] - 2027-01-01
+
+In RuCode, other agents' messages reach a session looking like yours; this release tells them apart.
+
 ### Added
 
 - **`--mine` works in RuCode.** recall asks RuCode's database who sent each message, read-only,
