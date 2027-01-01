@@ -109,17 +109,13 @@ func TestATypedMessageIsTheUsersHoweverRuCodeDressedIt(t *testing.T) {
 		text  string
 		after time.Duration
 	}{
-		"plain":                     {"ship the blue one", time.Second},
-		"queued behind a turn":      {"ship the blue one", 40 * time.Minute},
-		"clock a little behind":     {"ship the blue one", -2 * time.Second},
-		"after a coordinator block": {"<external_rucode_coordinator>You are watched.</external_rucode_coordinator>\n\nship the blue one", 0},
-		"after Chief's blocks":      {"<external_rucode_chief>rules</external_rucode_chief>\n<external_rucode_chief_state>state</external_rucode_chief_state>\nship the blue one", 0},
-		"after a restart note":      {"Note: the RuCode server restarted, and a task was lost.\n\nUser message:\nship the blue one", 0},
-		"after a handoff history":   {"Context handoff (full_thread_summary):\n\n[Historical user; user_message]\nold\n\nUser message:\nolder\n\nUser message:\nship the blue one", 0},
-		"an image and its records":  {"why is [Image: shot.png; ref=image_1] so narrow\n\n<t3_context version=\"1\">\n<context kind=\"image\" id=\"image_1\"/>\n</t3_context>", 0},
-		"with a saved attachment":   {"ship the blue one\n\n[Attached image \"a.png\" is saved at: /tmp/a.png]", 0},
-		"a link kept as its label":  {"read [the plan; ref=note_n1] first", 0},
-		"a command":                 {"/review the parser", 0},
+		"plain":                    {"ship the blue one", time.Second},
+		"queued behind a turn":     {"ship the blue one", 40 * time.Minute},
+		"clock a little behind":    {"ship the blue one", -2 * time.Second},
+		"an image and its records": {"why is [Image: shot.png; ref=image_1] so narrow\n\n<t3_context version=\"1\">\n<context kind=\"image\" id=\"image_1\"/>\n</t3_context>", 0},
+		"with a saved attachment":  {"ship the blue one\n\n[Attached image \"a.png\" is saved at: /tmp/a.png]", 0},
+		"a link kept as its label": {"read [the plan; ref=note_n1] first", 0},
+		"a command":                {"/review the parser", 0},
 	} {
 		if got := author(s, turn("s1", tc.text, tc.after)); got != schema.AuthorHuman {
 			t.Errorf("%s: author %q, want human", name, got)
@@ -127,6 +123,27 @@ func TestATypedMessageIsTheUsersHoweverRuCodeDressedIt(t *testing.T) {
 	}
 	if s.Trouble() != "" || s.Missing() {
 		t.Errorf("a readable database was reported: trouble %q, missing %v", s.Trouble(), s.Missing())
+	}
+}
+
+// A search under --mine reads the whole turn, so one that holds anything ahead of
+// the typed words would offer those words, some of them an agent's, as the user's.
+func TestWordsInFrontOfATypedMessageLeaveItUnnamed(t *testing.T) {
+	const words = "ship the blue one"
+	s := Open(database(t, []string{"s1"}, row{id: uuid("01"), thread: "thread-s1", text: words}))
+	if got := author(s, turn("s1", words, 0)); got != schema.AuthorHuman {
+		t.Fatalf("the control: author %q, trouble %q", got, s.Trouble())
+	}
+	for name, front := range map[string]string{
+		"a coordinator block": "<external_rucode_coordinator>You are watched.</external_rucode_coordinator>\n\n",
+		"Chief's blocks":      "<external_rucode_chief>rules</external_rucode_chief>\n<external_rucode_chief_state>state</external_rucode_chief_state>\n",
+		"a restart note":      "Note: the RuCode server restarted, and a task was lost.\n\nUser message:\n",
+		"a handoff history":   "Context handoff (full_thread_summary):\n\n[Historical agent; agent_message]\nold\n\nUser message:\n",
+		"any other text":      "the agent said this\n\n",
+	} {
+		if got := author(s, turn("s1", front+words, 0)); got != schema.AuthorUnknown {
+			t.Errorf("after %s: author %q, want unknown", name, got)
+		}
 	}
 }
 

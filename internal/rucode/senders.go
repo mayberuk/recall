@@ -157,7 +157,7 @@ func (s *Senders) wasTyped(t *schema.Turn) bool {
 			continue
 		}
 		if key == "" {
-			if key = squeeze(contextLabel.ReplaceAllString(strip.RuCodeBody(t.Text), "")); key == "" {
+			if key = squeeze(contextLabel.ReplaceAllString(strip.WithoutAppended(t.Text), "")); key == "" {
 				return false
 			}
 		}

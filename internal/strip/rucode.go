@@ -84,10 +84,6 @@ func WithoutAppended(s string) string {
 	}
 }
 
-// RuCodeBody is a delivered message with RuCode's blocks and notes taken off
-// both ends.
-func RuCodeBody(text string) string { return WithoutAppended(pastPreambles(text)) }
-
 // pastPreambles drops what RuCode puts in front of a message, which can be a
 // person's: coordinator and Chief blocks, restart or stop notes, and the history
 // it hands to a session that takes a thread over.
