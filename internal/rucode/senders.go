@@ -25,13 +25,15 @@ import (
 
 const (
 	// A WAL reader never blocks RuCode's writes, but while it reads, RuCode
-	// cannot truncate its log: so one statement, and a limit. It is wide enough
-	// for a large database read from a cold disk, which takes seconds.
-	queryTimeout = 10 * time.Second
-	busyTimeout  = ".timeout 250"
+	// cannot truncate its log: so one statement, and a limit. A warm lookup takes
+	// a fraction of it; one cut short leaves its pages cached for the next run.
+	queryTimeout = 2 * time.Second
+	// A locked database is given up on well inside the time a search takes.
+	busyTimeout = ".timeout 100"
 
-	// A message reaches the transcript after RuCode stores it, later when it was
-	// queued behind a running turn.
+	// A message reaches the transcript after RuCode stores it: measured, nearly
+	// always within minutes, but a queued one waits out the running turn, which
+	// has no bound. One that waited longer than the window stays unknown.
 	clockSlack  = 5 * time.Second
 	queueWindow = time.Hour
 

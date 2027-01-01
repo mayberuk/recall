@@ -323,7 +323,9 @@ func TestALockedDatabaseIsGivenUpOn(t *testing.T) {
 	if s.Trouble() != "it is locked" {
 		t.Errorf("trouble %q", s.Trouble())
 	}
-	if took := time.Since(began); took > queryTimeout {
+	// Wide enough for a loaded machine to start sqlite3, and far short of a wait
+	// on the lock.
+	if took := time.Since(began); took > time.Second {
 		t.Errorf("waited %s on a lock", took)
 	}
 }
